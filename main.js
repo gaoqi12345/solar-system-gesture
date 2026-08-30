@@ -1,0 +1,1263 @@
+// ========== 纹理资源（本地路径）==========
+const TEXTURES = {
+    sun: 'textures/2k_sun.jpg',
+    mercury: 'textures/2k_mercury.jpg',
+    venus: 'textures/2k_venus_surface.jpg',
+    venusAtmosphere: 'textures/2k_venus_atmosphere.jpg',
+    earth: 'textures/2k_earth_daymap.jpg',
+    earthClouds: 'textures/2k_earth_clouds.jpg',
+    earthNight: 'textures/2k_earth_nightmap.jpg',
+    mars: 'textures/2k_mars.jpg',
+    jupiter: 'textures/2k_jupiter.jpg',
+    saturn: 'textures/2k_saturn.jpg',
+    saturnRing: 'textures/2k_saturn_ring_alpha.png',
+    uranus: 'textures/2k_uranus.jpg',
+    neptune: 'textures/2k_neptune.jpg'
+};
+
+// ========== 行星数据 ==========
+const PLANETS = [
+    { 
+        name: 'Mercury', 
+        texture: TEXTURES.mercury,
+        size: 10, 
+        distance: 60, 
+        period: 1.2, 
+        tilt: 0.03,
+        rotationSpeed: 0.002
+    },
+    { 
+        name: 'Venus', 
+        texture: TEXTURES.venus,
+        atmosphereColor: 0xffcc66,
+        size: 10, 
+        distance: 95, 
+        period: 3.0, 
+        tilt: 2.64,
+        rotationSpeed: -0.0008
+    },
+    { 
+        name: 'Earth', 
+        texture: TEXTURES.earth,
+        clouds: TEXTURES.earthClouds,
+        atmosphereColor: 0x4488ff,
+        size: 10, 
+        distance: 130, 
+        period: 5.0, 
+        tilt: 0.41,
+        rotationSpeed: 0.006
+    },
+    { 
+        name: 'Mars', 
+        texture: TEXTURES.mars,
+        size: 10, 
+        distance: 165, 
+        period: 9.0, 
+        tilt: 0.44,
+        rotationSpeed: 0.006
+    },
+    { 
+        name: 'Jupiter', 
+        texture: TEXTURES.jupiter,
+        size: 10, 
+        distance: 200, 
+        period: 11.86, 
+        tilt: 0.05,
+        rotationSpeed: 0.012
+    },
+    { 
+        name: 'Saturn', 
+        texture: TEXTURES.saturn,
+        ring: TEXTURES.saturnRing,
+        size: 10, 
+        distance: 240, 
+        period: 29.46, 
+        tilt: 0.47,
+        rotationSpeed: 0.01
+    },
+    { 
+        name: 'Uranus', 
+        texture: TEXTURES.uranus,
+        size: 10, 
+        distance: 280, 
+        period: 84.01, 
+        tilt: 1.71,
+        rotationSpeed: 0.008
+    },
+    { 
+        name: 'Neptune', 
+        texture: TEXTURES.neptune,
+        size: 10, 
+        distance: 320, 
+        period: 164.8, 
+        tilt: 0.49,
+        rotationSpeed: 0.007
+    }
+];
+
+// ========== 全局变量 ==========
+let scene, camera, renderer, controls;
+let sun, planets = [], starField;
+const textureLoader = new THREE.TextureLoader();
+
+// 自由飞行控制
+let flyControls = null;
+let controlMode = 'orbit'; // 'orbit' | 'fly'
+let raycaster, mouse;
+let focusTarget = null; // 平滑聚焦目标
+let sunGlows = []; // 太阳三层日晕引用
+let lensFlareSprites = []; // 太阳镜头光晕的幽灵光斑（屏幕空间，animate 更新）
+let ghostPrevNdc = []; // 幽灵光斑上一帧 NDC 位置（用于 lerp 平滑）
+let orbitDots = []; // 轨道流动粒子（美化用，animate 更新位置）
+const SUN_RADIUS = 20; // 太阳本体半径（与 createSun 一致）
+
+// 手势控制状态
+let gesturePrev = { palmX: 0, palmY: 0, pinchDistance: 0, hasPrev: false };
+let gestureWasActive = false; // 上一帧手势是否激活（用于离开时重置）
+let gestureTargetPos = new THREE.Vector3(); // 手势目标相机位置（lerp 平滑）
+let gestureTargetLook = new THREE.Vector3(); // 手势目标看向点（lerp 平滑）
+let gestureCamInited = false; // 首次使用手势时初始化目标
+
+// ========== 纹理加载辅助函数 ==========
+function loadTexture(path) {
+    return new Promise(function(resolve) {
+        if (!path) { resolve(null); return; }
+        textureLoader.load(path, function(texture) {
+            // 兼容旧版 Three.js
+            if (texture.colorSpace !== undefined) {
+                texture.colorSpace = THREE.SRGBColorSpace;
+            } else if (texture.encoding !== undefined) {
+                texture.encoding = THREE.sRGBEncoding;
+            }
+            resolve(texture);
+        }, undefined, function() { resolve(null); });
+    });
+}
+
+// ========== 初始化 ==========
+function init() {
+    try {
+        // 场景
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x000005); // 更深的黑色背景
+
+        // 相机
+        camera = new THREE.PerspectiveCamera(
+            50,
+            window.innerWidth / window.innerHeight,
+            0.1,
+            3000
+        );
+        camera.position.set(100, 50, 150);
+
+        // 渲染器
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.getElementById('container').appendChild(renderer.domElement);
+
+        // 控制器
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.minDistance = 0;   // 允许穿过太阳
+        controls.maxDistance = 1500;
+        controls.update();
+
+        // 自由飞行控制器
+        flyControls = new THREE.FlyControls(camera, renderer.domElement);
+        flyControls.movementSpeed = 40;   // 每秒移动距离（适配太阳系尺度）
+        flyControls.rollSpeed = 0.2;
+        flyControls.dragToLook = true;    // 按住鼠标拖拽才旋转视角
+        flyControls.autoForward = false;
+
+        // 射线检测（点击聚焦行星）
+        raycaster = new THREE.Raycaster();
+        mouse = new THREE.Vector2();
+
+        // 事件监听
+        window.addEventListener('keydown', onKeyDown);
+        renderer.domElement.addEventListener('click', onClickCanvas);
+        renderer.domElement.addEventListener('dblclick', onDblClickCanvas);
+
+        // 添加灯光
+        addLights();
+
+        // 创建太阳（简单版本，先确保能显示）
+        createSun();
+
+        // 创建太阳镜头光晕
+        createLensFlare();
+
+        // 创建行星
+        createPlanets();
+
+        // 创建轨道线
+        createOrbits();
+
+        // 创建星空
+        createStarField();
+
+        // 事件监听
+        window.addEventListener('resize', onWindowResize);
+
+        // 隐藏加载提示
+        var loading = document.getElementById('loading');
+        if (loading) loading.style.display = 'none';
+
+        // 开始动画
+        animate();
+        
+        console.log('太阳系初始化完成');
+    } catch (error) {
+        console.error('初始化错误:', error);
+        var loading = document.getElementById('loading');
+        if (loading) loading.textContent = '加载失败: ' + error.message;
+    }
+}
+
+// ========== 噪声函数（用于火焰效果）==========
+var noiseGLSL = `
+    // Simplex 3D Noise
+    vec4 permute(vec4 x){return mod(((x*34.0)+1.0)*x, 289.0);}
+    vec4 taylorInvSqrt(vec4 r){return 1.79284291400159 - 0.85373472095314 * r;}
+    
+    float snoise(vec3 v){ 
+        const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+        const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+        vec3 i  = floor(v + dot(v, C.yyy));
+        vec3 x0 = v - i + dot(i, C.xxx);
+        vec3 g = step(x0.yzx, x0.xyz);
+        vec3 l = 1.0 - g;
+        vec3 i1 = min(g.xyz, l.zxy);
+        vec3 i2 = max(g.xyz, l.zxy);
+        vec3 x1 = x0 - i1 + C.xxx;
+        vec3 x2 = x0 - i2 + C.yyy;
+        vec3 x3 = x0 - D.yyy;
+        i = mod(i, 289.0);
+        vec4 p = permute(permute(permute(
+            i.z + vec4(0.0, i1.z, i2.z, 1.0))
+            + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+            + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+        float n_ = 1.0/7.0;
+        vec3 ns = n_ * D.wyz - D.xzx;
+        vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+        vec4 x_ = floor(j * ns.z);
+        vec4 y_ = floor(j - 7.0 * x_);
+        vec4 x = x_ * ns.x + ns.yyyy;
+        vec4 y = y_ * ns.x + ns.yyyy;
+        vec4 h = 1.0 - abs(x) - abs(y);
+        vec4 b0 = vec4(x.xy, y.xy);
+        vec4 b1 = vec4(x.zw, y.zw);
+        vec4 s0 = floor(b0)*2.0 + 1.0;
+        vec4 s1 = floor(b1)*2.0 + 1.0;
+        vec4 sh = -step(h, vec4(0.0));
+        vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+        vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+        vec3 p0 = vec3(a0.xy,h.x);
+        vec3 p1 = vec3(a0.zw,h.y);
+        vec3 p2 = vec3(a1.xy,h.z);
+        vec3 p3 = vec3(a1.zw,h.w);
+        vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
+        p0 *= norm.x;
+        p1 *= norm.y;
+        p2 *= norm.z;
+        p3 *= norm.w;
+        vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+        m = m * m;
+        return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+    }
+`;
+
+// ========== 日晕渐变着色器（中心亮 → 边缘淡） ==========
+var glowVertexShader = `
+    varying vec3 vNormal;
+    varying vec3 vViewDir;
+    void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+    }
+`;
+
+var glowFragmentShader = `
+    uniform vec3 glowColor;
+    uniform float baseOpacity;
+    varying vec3 vNormal;
+    varying vec3 vViewDir;
+    void main() {
+        // facing：正对相机（球心方向）≈1，边缘 ≈0
+        float facing = abs(dot(normalize(vViewDir), normalize(vNormal)));
+        // 中心亮、周边渐变淡化（指数越大衰减越快）
+        float alpha = baseOpacity * pow(facing, 1.3);
+        // 中心偏亮白，边缘偏本色
+        vec3 col = mix(glowColor, glowColor * 1.4 + vec3(0.25), pow(facing, 0.5));
+        gl_FragColor = vec4(col, alpha);
+    }
+`;
+
+function createGlowMaterial(color, baseOpacity) {
+    return new THREE.ShaderMaterial({
+        uniforms: {
+            glowColor: { value: new THREE.Color(color) },
+            baseOpacity: { value: baseOpacity }
+        },
+        vertexShader: glowVertexShader,
+        fragmentShader: glowFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.BackSide
+    });
+}
+
+// ========== 创建太阳 ==========
+function createSun() {
+    var geometry = new THREE.SphereGeometry(20, 128, 128);
+    
+    // 太阳 - 使用真实纹理
+    var sunMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffdd44
+    });
+    
+    sun = new THREE.Mesh(geometry, sunMaterial);
+    scene.add(sun);
+    
+    // 加载太阳真实纹理
+    textureLoader.load(TEXTURES.sun, function(texture) {
+        if (texture.colorSpace !== undefined) {
+            texture.colorSpace = THREE.SRGBColorSpace;
+        } else if (texture.encoding !== undefined) {
+            texture.encoding = THREE.sRGBEncoding;
+        }
+        sun.material.map = texture;
+        sun.material.needsUpdate = true;
+    });
+
+    // 内层日晕（渐变：中心亮、边缘淡）
+    var innerGlowGeometry = new THREE.SphereGeometry(22, 32, 32);
+    var innerGlowMaterial = createGlowMaterial(0xffcc55, 0.6);
+    var innerGlow = new THREE.Mesh(innerGlowGeometry, innerGlowMaterial);
+    innerGlow.name = 'sunInnerGlow';
+    scene.add(innerGlow);
+    sunGlows.push(innerGlow);
+
+    // 外层日晕（渐变：中心亮、边缘淡）
+    var outerGlowGeometry = new THREE.SphereGeometry(26, 32, 32);
+    var outerGlowMaterial = createGlowMaterial(0xff8833, 0.4);
+    var outerGlow = new THREE.Mesh(outerGlowGeometry, outerGlowMaterial);
+    outerGlow.name = 'sunOuterGlow';
+    scene.add(outerGlow);
+    sunGlows.push(outerGlow);
+    
+    // 最外层光晕（渐变：中心亮、边缘淡）
+    var farGlowGeometry = new THREE.SphereGeometry(32, 32, 32);
+    var farGlowMaterial = createGlowMaterial(0xff6622, 0.25);
+    var farGlow = new THREE.Mesh(farGlowGeometry, farGlowMaterial);
+    farGlow.name = 'sunFarGlow';
+    scene.add(farGlow);
+    sunGlows.push(farGlow);
+}
+
+// ========== 太阳镜头光晕（Lens Flare） ==========
+function createLensFlare() {
+    // 生成径向渐变纹理
+    function makeGlowTexture(size, stops) {
+        var c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        var ctx = c.getContext('2d');
+        var g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+        for (var i = 0; i < stops.length; i++) {
+            g.addColorStop(stops[i][0], stops[i][1]);
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, size, size);
+        return new THREE.CanvasTexture(c);
+    }
+
+    // 主光晕（太阳中心大渐变，随太阳移动）
+    var mainGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: makeGlowTexture(256, [
+            [0, 'rgba(255,250,230,1)'],
+            [0.15, 'rgba(255,230,170,0.7)'],
+            [0.4, 'rgba(255,180,90,0.3)'],
+            [1, 'rgba(255,120,40,0)']
+        ]),
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    }));
+    mainGlow.scale.set(90, 90, 1);
+    scene.add(mainGlow);
+
+    // 十字光芒（4 条细长光带，绕视线轴旋转 45° 分布）
+    for (var i = 0; i < 4; i++) {
+        var ray = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: makeGlowTexture(256, [
+                [0, 'rgba(255,255,255,0.9)'],
+                [0.1, 'rgba(255,240,200,0.5)'],
+                [0.4, 'rgba(255,200,120,0.1)'],
+                [1, 'rgba(255,180,100,0)']
+            ]),
+            transparent: true,
+            opacity: 0.35,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        }));
+        ray.scale.set(50, 220, 1);
+        ray.rotation.z = i * Math.PI / 4;
+        scene.add(ray);
+    }
+
+    // 幽灵光斑（ghost flares，屏幕空间：位于屏幕中心到太阳连线的反向延长线）
+    // animate 中根据太阳屏幕投影位置更新
+    var ghostColors = ['rgba(255,140,60,', 'rgba(120,200,255,', 'rgba(255,220,120,'];
+    var ghostSizes = [18, 10, 7];
+    for (var i = 0; i < 3; i++) {
+        var ghost = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: makeGlowTexture(128, [
+                [0, ghostColors[i] + '0.6)'],
+                [1, ghostColors[i] + '0)']
+            ]),
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            depthTest: false
+        }));
+        ghost.scale.set(ghostSizes[i], ghostSizes[i], 1);
+        ghost.visible = false;
+        scene.add(ghost);
+        lensFlareSprites.push(ghost);
+        ghostPrevNdc.push(new THREE.Vector2(999, 999)); // 初始值远离屏幕中心，首帧不插值
+    }
+}
+
+// ========== 创建行星 ==========
+function createPlanets() {
+    var geometry = new THREE.SphereGeometry(1, 32, 32);
+
+    PLANETS.forEach(function(data) {
+        // 轨道容器
+        var pivot = new THREE.Object3D();
+        scene.add(pivot);
+
+        // 行星材质 - 按类型差异化
+        // 气态巨行星（木星/土星/天王星/海王星）：表面光滑、有光泽
+        // 岩石行星（水星/金星/地球/火星）：表面粗糙
+        var isGasGiant = (data.name === 'Jupiter' || data.name === 'Saturn' ||
+                          data.name === 'Uranus' || data.name === 'Neptune');
+        var material = new THREE.MeshStandardMaterial({
+            roughness: isGasGiant ? 0.6 : 0.9,
+            metalness: isGasGiant ? 0.2 : 0.05
+        });
+
+        // 创建行星
+        var planet = new THREE.Mesh(geometry, material);
+        planet.scale.setScalar(data.size);
+        planet.position.x = data.distance;
+        planet.rotation.z = data.tilt;
+        pivot.add(planet);
+
+        // 加载纹理
+        if (data.texture) {
+            textureLoader.load(data.texture, function(texture) {
+                if (texture.colorSpace !== undefined) {
+                    texture.colorSpace = THREE.SRGBColorSpace;
+                } else if (texture.encoding !== undefined) {
+                    texture.encoding = THREE.sRGBEncoding;
+                }
+                planet.material.map = texture;
+                planet.material.needsUpdate = true;
+            });
+        }
+
+        // 地球夜晚灯光（emissiveMap 显示城市灯光，夜晚面自发光）
+        if (data.name === 'Earth' && TEXTURES.earthNight) {
+            textureLoader.load(TEXTURES.earthNight, function(texture) {
+                if (texture.colorSpace !== undefined) {
+                    texture.colorSpace = THREE.SRGBColorSpace;
+                } else if (texture.encoding !== undefined) {
+                    texture.encoding = THREE.sRGBEncoding;
+                }
+                material.emissiveMap = texture;
+                material.emissive = new THREE.Color(0xffcc66); // 暖色城市灯光
+                material.emissiveIntensity = 0.9;
+                material.needsUpdate = true;
+            });
+        }
+
+        // 云层（地球）
+        var cloudsMesh = null;
+        if (data.clouds) {
+            var cloudsGeometry = new THREE.SphereGeometry(1.02, 32, 32);
+            var cloudsMaterial = new THREE.MeshBasicMaterial({
+                transparent: true,
+                opacity: 0.3,
+                side: THREE.DoubleSide
+            });
+            cloudsMesh = new THREE.Mesh(cloudsGeometry, cloudsMaterial);
+            cloudsMesh.scale.setScalar(data.size);
+            cloudsMesh.position.x = data.distance;
+            cloudsMesh.rotation.z = data.tilt;
+            pivot.add(cloudsMesh);
+
+            textureLoader.load(data.clouds, function(texture) {
+                if (texture.colorSpace !== undefined) {
+                    texture.colorSpace = THREE.SRGBColorSpace;
+                } else if (texture.encoding !== undefined) {
+                    texture.encoding = THREE.sRGBEncoding;
+                }
+                cloudsMesh.material.map = texture;
+                cloudsMesh.material.needsUpdate = true;
+            });
+        }
+
+        // 大气层（地球、金星）- Fresnel 边缘发光着色器
+        var atmosphereMesh = null;
+        if (data.atmosphereColor) {
+            var atmosphereGeometry = new THREE.SphereGeometry(1.08, 48, 48);
+            var atmosphereMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    atmColor: { value: new THREE.Color(data.atmosphereColor) },
+                    intensity: { value: 3.0 }
+                },
+                vertexShader: `
+                    varying vec3 vNormal;
+                    varying vec3 vViewDir;
+                    void main() {
+                        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+                        vNormal = normalize(mat3(modelMatrix) * normal);
+                        vViewDir = normalize(cameraPosition - worldPos.xyz);
+                        gl_Position = projectionMatrix * viewMatrix * worldPos;
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 atmColor;
+                    uniform float intensity;
+                    varying vec3 vNormal;
+                    varying vec3 vViewDir;
+                    void main() {
+                        float fresnel = pow(1.0 - abs(dot(vViewDir, vNormal)), intensity);
+                        gl_FragColor = vec4(atmColor, fresnel);
+                    }
+                `,
+                transparent: true,
+                side: THREE.FrontSide,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+            atmosphereMesh = new THREE.Mesh(atmosphereGeometry, atmosphereMaterial);
+            atmosphereMesh.scale.setScalar(data.size);
+            atmosphereMesh.position.x = data.distance;
+            atmosphereMesh.rotation.z = data.tilt;
+            pivot.add(atmosphereMesh);
+        }
+
+        // 土星环（内外两圈 + 卡西尼缝，顶点着色无纹理）
+        var ringMesh = null;
+        if (data.ring) {
+            function createRing(innerR, outerR, colorInner, colorMid, colorOuter) {
+                var geo = new THREE.RingGeometry(innerR, outerR, 128);
+                var pos = geo.attributes.position;
+                var colors = new Float32Array(pos.count * 3);
+                var span = outerR - innerR;
+                for (var i = 0; i < pos.count; i++) {
+                    var px = pos.getX(i), pz = pos.getZ(i);
+                    var d = Math.sqrt(px * px + pz * pz);
+                    var t = (d - innerR) / span; // 0=内侧 1=外侧
+                    var c;
+                    if (t < 0.5) {
+                        var f = t / 0.5;
+                        c = new THREE.Color().lerpColors(colorInner, colorMid, f);
+                    } else {
+                        var f = (t - 0.5) / 0.5;
+                        c = new THREE.Color().lerpColors(colorMid, colorOuter, f);
+                    }
+                    colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+                }
+                geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+                return geo;
+            }
+var ringMaterial = new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.85
+});
+            // 内环
+            var innerGeo = createRing(1.02, 1.22,
+                new THREE.Color(0x664430), new THREE.Color(0xddbb77), new THREE.Color(0x886644));
+            var innerRing = new THREE.Mesh(innerGeo, ringMaterial);
+            innerRing.rotation.x = Math.PI / 2;
+            planet.add(innerRing);
+            // 外环
+            var outerGeo = createRing(1.28, 1.50,
+                new THREE.Color(0x775533), new THREE.Color(0xccaa66), new THREE.Color(0x554430));
+            var outerRing = new THREE.Mesh(outerGeo, ringMaterial);
+            outerRing.rotation.x = Math.PI / 2;
+            planet.add(outerRing);
+            ringMesh = innerRing;
+        }
+
+        // 名称标签（行星上方，跟随轨道移动，始终面向相机）
+        var label = createLabel(data.name);
+        label.position.set(data.distance, data.size + 3, 0);
+        pivot.add(label);
+
+        planets.push({ 
+            pivot: pivot, 
+            planet: planet, 
+            clouds: cloudsMesh,
+            atmosphere: atmosphereMesh,
+            ring: ringMesh,
+            ringInner: innerRing || null,
+            ringOuter: outerRing || null,
+            label: label,
+            data: data, 
+            angle: Math.random() * Math.PI * 2 
+        });
+    });
+}
+
+// ========== 行星名称标签 ==========
+// 中文名映射
+const PLANET_NAMES_CN = {
+    Sun: '太阳', Mercury: '水星', Venus: '金星', Earth: '地球', Mars: '火星',
+    Jupiter: '木星', Saturn: '土星', Uranus: '天王星', Neptune: '海王星'
+};
+
+// 创建名称标签（Sprite + CanvasTexture，始终面向相机）
+function createLabel(name) {
+    var cn = PLANET_NAMES_CN[name] || name;
+    var canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    var ctx = canvas.getContext('2d');
+
+    // 文字阴影 + 白色文字
+    ctx.font = 'bold 40px "Microsoft YaHei", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetX = 2;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(cn, 128, 32);
+
+    var texture = new THREE.CanvasTexture(canvas);
+    texture.needsUpdate = true;
+
+    var material = new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: false // 标签始终可见（穿透显示，便于识别）
+    });
+
+    var sprite = new THREE.Sprite(material);
+    sprite.scale.set(18, 4.5, 1);
+    return sprite;
+}
+
+// ========== 创建轨道线 ==========
+function createOrbits() {
+    PLANETS.forEach(function(data) {
+        var points = [];
+        var segments = 128;
+
+        for (var i = 0; i <= segments; i++) {
+            var angle = (i / segments) * Math.PI * 2;
+            points.push(new THREE.Vector3(
+                Math.cos(angle) * data.distance,
+                0,
+                Math.sin(angle) * data.distance
+            ));
+        }
+
+        var geometry = new THREE.BufferGeometry().setFromPoints(points);
+
+        // 底层：柔和暗光（模拟发光外扩）
+        var orbitBase = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+            color: 0x223355,
+            transparent: true,
+            opacity: 0.15
+        }));
+        scene.add(orbitBase);
+
+        // 上层：清晰亮线
+        var orbitLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+            color: 0x6688cc,
+            transparent: true,
+            opacity: 0.45
+        }));
+        scene.add(orbitLine);
+
+        // 流动亮点（小发光粒子沿轨道匀速移动）
+        var dotGeo = new THREE.SphereGeometry(0.35, 8, 8);
+        var dotMat = new THREE.MeshBasicMaterial({
+            color: 0xffcc66,
+            transparent: true,
+            opacity: 0.9
+        });
+        var dot = new THREE.Mesh(dotGeo, dotMat);
+        var dotAngle = Math.random() * Math.PI * 2;
+        dot.position.set(
+            Math.cos(dotAngle) * data.distance,
+            0,
+            Math.sin(dotAngle) * data.distance
+        );
+        scene.add(dot);
+
+        orbitDots.push({
+            mesh: dot,
+            distance: data.distance,
+            angle: dotAngle,
+            speed: 0.08 + Math.random() * 0.06 // 每行星不同速度
+        });
+    });
+}
+
+// ========== 创建星空 ==========
+function createStarField() {
+    var starsGeometry = new THREE.BufferGeometry();
+    var starCount = 15000;
+    var positions = new Float32Array(starCount * 3);
+
+    for (var i = 0; i < starCount; i++) {
+        var i3 = i * 3;
+        var radius = 600 + Math.random() * 800;
+        var theta = Math.random() * Math.PI * 2;
+        var phi = Math.acos(2 * Math.random() - 1);
+
+        positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
+        positions[i3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+        positions[i3 + 2] = radius * Math.cos(phi);
+    }
+
+    starsGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    var starsMaterial = new THREE.PointsMaterial({
+        color: 0xffffff,
+        size: 0.5,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+        sizeAttenuation: true
+    });
+
+    starField = new THREE.Points(starsGeometry, starsMaterial);
+    scene.add(starField);
+}
+
+// ========== 添加灯光 ==========
+function addLights() {
+    // 太阳点光源 - 更强的光
+    var pointLight = new THREE.PointLight(0xffffff, 3.0, 2000);
+    pointLight.position.set(0, 0, 0);
+    scene.add(pointLight);
+
+    // 暖色调补光
+    var warmLight = new THREE.PointLight(0xffaa44, 1.0, 1000);
+    warmLight.position.set(0, 0, 0);
+    scene.add(warmLight);
+
+    // 微弱环境光
+    var ambientLight = new THREE.AmbientLight(0x333344, 0.4);
+    scene.add(ambientLight);
+}
+
+// ========== 窗口大小调整 ==========
+function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+// ========== 键盘事件（F 切换飞行模式）==========
+function onKeyDown(e) {
+    if (e.key === 'f' || e.key === 'F') {
+        toggleControlMode();
+    }
+}
+
+// ========== 切换控制模式 ==========
+function toggleControlMode() {
+    if (controlMode === 'orbit') {
+        controlMode = 'fly';
+        controls.enabled = false;
+        focusTarget = null;
+    } else {
+        controlMode = 'orbit';
+        controls.enabled = true;
+    }
+}
+
+// ========== 行星信息面板 ==========
+var planetInfoEl = document.getElementById('planet-info');
+var planetInfoNameEl = document.getElementById('planet-info-name');
+// 行星真实天文数据（AU / 地球年 / km）
+var PLANET_REAL_DATA = {
+    Mercury: { distAU: 0.387, periodY: 0.241, radiusKm: 2440,   massKg: '3.30×10²³',  moons: 0, type: '岩石行星' },
+    Venus:   { distAU: 0.723, periodY: 0.615, radiusKm: 6052,   massKg: '4.87×10²⁴',  moons: 0, type: '岩石行星' },
+    Earth:   { distAU: 1.000, periodY: 1.000, radiusKm: 6371,   massKg: '5.97×10²⁴',  moons: 1, type: '岩石行星' },
+    Mars:    { distAU: 1.524, periodY: 1.881, radiusKm: 3390,   massKg: '6.42×10²³',  moons: 2, type: '岩石行星' },
+    Jupiter: { distAU: 5.203, periodY: 11.86, radiusKm: 69911,  massKg: '1.90×10²⁷',  moons: 95, type: '气态巨行星' },
+    Saturn:  { distAU: 9.537, periodY: 29.46, radiusKm: 58232,  massKg: '5.68×10²⁶',  moons: 146, type: '气态巨行星' },
+    Uranus:  { distAU: 19.19, periodY: 84.01, radiusKm: 25362,  massKg: '8.68×10²⁵',  moons: 28, type: '冰巨行星' },
+    Neptune: { distAU: 30.07, periodY: 164.8, radiusKm: 24622,  massKg: '1.02×10²⁶',  moons: 16, type: '冰巨行星' }
+};
+
+// 太阳数据（简介 + 关键参数）
+var SUN_DATA = {
+    name: 'Sun',
+    type: '恒星（黄矮星 / G 型主序星）',
+    radiusKm: 696340,
+    massKg: '1.989×10³⁰',
+    surfaceTempC: '约 5500',
+    ageY: '约 46 亿年',
+    intro: '太阳是太阳系的中心天体，质量占太阳系总质量的 99.86%，' +
+           '核心进行着氢聚变反应，不断向外辐射光和热，是地球生命赖以生存的能量来源。'
+};
+
+// 体积相当于多少个地球（按体积比 (半径/地球半径)³，地球半径 6371 km）
+function formatEarthTimes(radiusKm) {
+    var vol = Math.pow(radiusKm / 6371, 3);
+    if (vol >= 100) return Math.round(vol).toLocaleString();
+    if (vol >= 1) return vol.toFixed(1);
+    return vol.toFixed(2);
+}
+
+var planetInfoDetailsEl = document.getElementById('planet-info-details');
+var planetInfoCloseEl = document.getElementById('planet-info-close');
+
+function showPlanetInfo(data) {
+    if (!planetInfoEl) return;
+    planetInfoNameEl.textContent = PLANET_NAMES_CN[data.name] || data.name;
+    if (data.name === 'Sun') {
+        planetInfoDetailsEl.innerHTML =
+            SUN_DATA.intro + '<br><br>' +
+            '类型: ' + SUN_DATA.type + '<br>' +
+            '直径: ' + (SUN_DATA.radiusKm * 2).toLocaleString() + ' km<br>' +
+            '质量: ' + SUN_DATA.massKg + ' kg<br>' +
+            '表面温度: ' + SUN_DATA.surfaceTempC + ' °C<br>' +
+            '年龄: ' + SUN_DATA.ageY + '<br>' +
+            '直径约为地球的 ' + Math.round(SUN_DATA.radiusKm * 2 / 12742) + ' 倍，体积相当于约 130 万个地球';
+    } else {
+        var info = PLANET_REAL_DATA[data.name];
+        if (info) {
+            planetInfoDetailsEl.innerHTML =
+                '类型: ' + info.type + '<br>' +
+                '距太阳: ' + info.distAU + ' AU（' + (info.distAU * 149597870.7).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' km）<br>' +
+                '公转周期: ' + (info.periodY < 1 ? Math.round(info.periodY * 365.25) + ' 天' : info.periodY + ' 地球年') + '<br>' +
+                '赤道半径: ' + info.radiusKm.toLocaleString() + ' km<br>' +
+                '质量: ' + info.massKg + ' kg<br>' +
+                '已知卫星: ' + info.moons + ' 颗<br>' +
+                '相当于 ' + formatEarthTimes(info.radiusKm) + ' 个地球大小';
+        } else {
+            planetInfoDetailsEl.innerHTML =
+                '距太阳: ' + data.distance + ' 单位<br>' +
+                '公转周期: ' + data.period + ' 年<br>' +
+                '半径: ' + data.size + ' 单位';
+        }
+    }
+    planetInfoEl.style.display = 'block';
+}
+
+function hidePlanetInfo() {
+    if (planetInfoEl) planetInfoEl.style.display = 'none';
+}
+
+// ========== V 手势：显示相机前方最近行星信息 ==========
+var gestureInfoShown = false; // 面板是否由 V 手势显示（松手/切换手势时立即隐藏）
+var _gestureDirVec = new THREE.Vector3(); // 相机朝向（复用，避免每帧 GC）
+var _gestureToVec = new THREE.Vector3(); // 相机→行星向量
+var _gestureNdcVec = new THREE.Vector3(); // 行星世界坐标 / NDC 投影
+var gestureInfoLastUpdate = 0;
+// 取相机前方（且在画面内）距离最近的一颗行星，复用现有单行星信息面板
+function showNearestPlanetInfo(now) {
+    if (!planetInfoEl) return;
+    // 节流：0.4s 内不重复刷新，防止面板内容闪烁
+    if (now - gestureInfoLastUpdate < 400) return;
+    gestureInfoLastUpdate = now;
+
+    camera.getWorldDirection(_gestureDirVec);
+    var best = null;
+    var bestDist = Infinity;
+    for (var i = 0; i < planets.length; i++) {
+        var item = planets[i];
+        item.planet.getWorldPosition(_gestureNdcVec);
+        // 前方判定：相机→行星 与 相机朝向 点积 > 0（排除身后行星）
+        _gestureToVec.copy(_gestureNdcVec).sub(camera.position);
+        if (_gestureDirVec.dot(_gestureToVec) <= 0) continue;
+        // 画面内判定：投影到 NDC，落在 [-1,1]×[-1,1] 且 z<1
+        _gestureNdcVec.project(camera);
+        if (_gestureNdcVec.z > 1 || _gestureNdcVec.x < -1 || _gestureNdcVec.x > 1 || _gestureNdcVec.y < -1 || _gestureNdcVec.y > 1) continue;
+        var d = _gestureToVec.lengthSq();
+        if (d < bestDist) {
+            bestDist = d;
+            best = item;
+        }
+    }
+    // 太阳也参与"前方最近目标"（朝太阳比 V 手势时可见其简介）
+    if (sun) {
+        sun.getWorldPosition(_gestureNdcVec);
+        _gestureToVec.copy(_gestureNdcVec).sub(camera.position);
+        if (_gestureDirVec.dot(_gestureToVec) > 0) {
+            _gestureNdcVec.project(camera);
+            if (_gestureNdcVec.z <= 1 && _gestureNdcVec.x >= -1 && _gestureNdcVec.x <= 1 && _gestureNdcVec.y >= -1 && _gestureNdcVec.y <= 1) {
+                var ds = _gestureToVec.lengthSq();
+                if (ds < bestDist) {
+                    bestDist = ds;
+                    best = { data: SUN_DATA };
+                }
+            }
+        }
+    }
+    if (best) {
+        showPlanetInfo(best.data);
+    } else {
+        // 前方画面内没有行星（如朝向太空）→ 不显示
+        hidePlanetInfo();
+    }
+}
+
+if (planetInfoCloseEl) {
+    planetInfoCloseEl.addEventListener('click', hidePlanetInfo);
+}
+
+// ========== 点击聚焦行星 ==========
+function onClickCanvas(e) {
+    if (controlMode !== 'orbit') return;
+
+    mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+    mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+    raycaster.setFromCamera(mouse, camera);
+
+    var planetMeshes = planets.map(function(item) { return item.planet; });
+    if (sun) planetMeshes.push(sun); // 太阳也可点击查看简介
+    var intersects = raycaster.intersectObjects(planetMeshes);
+
+    if (intersects.length > 0) {
+        var hit = intersects[0].object;
+        focusTarget = hit.getWorldPosition(new THREE.Vector3());
+        // 太阳：直接显示简介
+        if (hit === sun) {
+            showPlanetInfo(SUN_DATA);
+            return;
+        }
+        // 找到对应行星数据并显示信息面板
+        for (var i = 0; i < planets.length; i++) {
+            if (planets[i].planet === hit) {
+                showPlanetInfo(planets[i].data);
+                break;
+            }
+        }
+    } else {
+        hidePlanetInfo();
+    }
+}
+
+// ========== 双击回到太阳 ==========
+function onDblClickCanvas(e) {
+    if (controlMode !== 'orbit') return;
+    focusTarget = new THREE.Vector3(0, 0, 0);
+    hidePlanetInfo();
+}
+
+// ========== 动画循环 ==========
+var TIME_SCALE = 200;
+var prevTime = performance.now();
+// FPS 统计
+var fpsFrameCount = 0;
+var fpsTimer = 0;
+var fpsEl = document.getElementById('fps');
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    var now = performance.now();
+    var delta = Math.min((now - prevTime) / 1000, 0.1); // 限制 delta 防止 tab 切换后跳变
+    prevTime = now;
+    var time = now * 0.001;
+
+    // FPS 统计（每 0.5 秒更新一次显示）
+    fpsFrameCount++;
+    fpsTimer += delta;
+    if (fpsTimer >= 0.5) {
+        var fps = Math.round(fpsFrameCount / fpsTimer);
+        if (fpsEl) fpsEl.textContent = 'FPS: ' + fps;
+        fpsFrameCount = 0;
+        fpsTimer = 0;
+    }
+
+    // 太阳自转和光晕脉动
+    if (sun) {
+        sun.rotation.y += 0.0005;
+        
+        // 相机进入太阳内部时淡出日晕（避免遮挡视线）
+        var camDist = camera.position.length();
+        var glowFade = camDist < SUN_RADIUS ? camDist / SUN_RADIUS : 1.0;
+        glowFade = Math.max(glowFade, 0.0);
+
+        sunGlows.forEach(function(glow, idx) {
+            // 恒定亮度（去掉脉动，避免闪烁刺眼）
+            var base = [0.55, 0.35, 0.2][idx];
+            glow.material.uniforms.baseOpacity.value = base * glowFade;
+        });
+    }
+
+    // 行星运动
+    planets.forEach(function(item) {
+        // 公转
+        var orbitalSpeed = (2 * Math.PI) / (item.data.period * TIME_SCALE);
+        item.pivot.rotation.y += orbitalSpeed;
+
+        // 自转
+        item.planet.rotation.y += item.data.rotationSpeed;
+
+        // 云层独立旋转
+        if (item.clouds) {
+            item.clouds.rotation.y += item.data.rotationSpeed * 1.1;
+        }
+
+        // 土星环光照：面朝太阳亮，背向太阳暗
+        if (item.ringInner || item.ringOuter) {
+            updateRingLighting(item);
+        }
+    });
+
+    // 星空缓慢旋转
+    if (starField) {
+        starField.rotation.y += 0.00005;
+    }
+
+    // 轨道流动粒子
+    orbitDots.forEach(function(od) {
+        od.angle += od.speed * delta;
+        od.mesh.position.set(
+            Math.cos(od.angle) * od.distance,
+            0,
+            Math.sin(od.angle) * od.distance
+        );
+    });
+
+    // 聚焦目标平滑过渡（浏览模式）
+    if (controlMode === 'orbit' && focusTarget) {
+        controls.target.lerp(focusTarget, 0.08);
+        if (controls.target.distanceTo(focusTarget) < 0.5) {
+            controls.target.copy(focusTarget);
+            focusTarget = null;
+        }
+    }
+
+    // 更新控制器（手势优先于鼠标/键盘）
+    var gs = window.gestureState;
+    var useGesture = gs && gs.ready && gs.enabled;
+
+    if (useGesture) {
+        if (controls.enabled) controls.enabled = false;
+        // 首次激活：初始化目标位置（避免从远处跳过来）
+        if (!gestureCamInited) {
+            gestureTargetPos.copy(camera.position);
+            gestureTargetLook.copy(controls.target);
+            gestureCamInited = true;
+        }
+        applyGestureControl(delta, gs);
+        // V 手势激活期间显示最近行星信息；切换手势立即隐藏
+        if (gs.gestureType === 'two') {
+            gestureInfoShown = true;
+        } else if (gestureInfoShown) {
+            gestureInfoShown = false;
+            hidePlanetInfo();
+        }
+        // lerp 平滑（模仿 OrbitControls 阻尼感）
+        var gLerp = Math.min(1, 8 * delta); // ~0.13 at 60fps
+        camera.position.lerp(gestureTargetPos, gLerp);
+        controls.target.lerp(gestureTargetLook, gLerp);
+        camera.lookAt(controls.target);
+        gestureWasActive = true;
+    } else {
+        // 手势刚离开时重置增量基准，避免下次激活跳变
+        if (gestureWasActive) {
+            gesturePrev.hasPrev = false;
+            gestureCamInited = false; // 下次激活重新初始化
+        }
+        gestureWasActive = false;
+        // 松手立即隐藏 V 手势信息面板
+        if (gestureInfoShown) {
+            gestureInfoShown = false;
+            hidePlanetInfo();
+        }
+
+        if (!controls.enabled && controlMode === 'orbit') controls.enabled = true;
+        if (controlMode === 'orbit') {
+            controls.update();
+        } else {
+            flyControls.update(delta);
+        }
+    }
+
+    // 更新镜头光晕幽灵光斑（屏幕空间：太阳投影的反向延长线上，lerp 平滑）
+    if (lensFlareSprites.length > 0 && sun) {
+        var sunNdc = sun.position.clone().project(camera);
+        var inFront = sunNdc.z < 1 && sunNdc.z > -1;
+        var ghostOffsets = [0.6, 0.4, 0.25];
+        var ghostLerp = 0.12; // 平滑系数（越小越丝滑，越大越跟手）
+        for (var gi = 0; gi < lensFlareSprites.length; gi++) {
+            if (inFront) {
+                var targetX = -sunNdc.x * ghostOffsets[gi];
+                var targetY = -sunNdc.y * ghostOffsets[gi];
+                // 首帧（初始值999）直接跳到目标，不插值
+                if (ghostPrevNdc[gi].x > 100) {
+                    ghostPrevNdc[gi].set(targetX, targetY);
+                }
+                // NDC 空间 lerp（屏幕空间平滑）
+                var smoothX = ghostPrevNdc[gi].x + (targetX - ghostPrevNdc[gi].x) * ghostLerp;
+                var smoothY = ghostPrevNdc[gi].y + (targetY - ghostPrevNdc[gi].y) * ghostLerp;
+                ghostPrevNdc[gi].set(smoothX, smoothY);
+                var gPos = new THREE.Vector3(smoothX, smoothY, sunNdc.z).unproject(camera);
+                lensFlareSprites[gi].position.copy(gPos);
+                lensFlareSprites[gi].visible = true;
+            } else {
+                lensFlareSprites[gi].visible = false;
+                ghostPrevNdc[gi].set(999, 999); // 离开视野时重置，下次进入不插值
+            }
+        }
+    }
+
+    renderer.render(scene, camera);
+}
+
+// ========== 手势控制 ==========
+// 单手竖食指 → 前进；单手握拳 → 后退；单手张开 → 旋转视角；双手 → 缩放
+function applyGestureControl(delta, gs) {
+    if (gs.hands === 1) {
+        if (gs.gestureType === 'point') {
+            // 竖食指 → 前进
+            moveForward(delta);
+        } else if (gs.gestureType === 'fist') {
+            // 握拳 → 后退
+            moveBackward(delta);
+        } else if (gs.gestureType === 'open') {
+            // 张开 → 旋转（掌心移动增量；边缘死区时忽略）
+            if (gesturePrev.hasPrev && !gs.edge) {
+                var dx = gs.palmX - gesturePrev.palmX;
+                var dy = gs.palmY - gesturePrev.palmY;
+                rotateCamera(dx, dy);
+            }
+        } else if (gs.gestureType === 'two') {
+            // V 手势 → 显示相机前方最近行星信息（无相机动作，避免冲突）
+            showNearestPlanetInfo(performance.now());
+        }
+        // unknown → 无操作，避免误触
+    }
+    // 双手 → 缩放（掌心间距变化）
+    else if (gs.hands === 2) {
+        if (gesturePrev.hasPrev && gesturePrev.pinchDistance > 0.01 && gs.pinchDistance > 0.01) {
+            var ratio = gs.pinchDistance / gesturePrev.pinchDistance;
+            zoomCamera(ratio);
+        }
+    }
+
+    gesturePrev.palmX = gs.palmX;
+    gesturePrev.palmY = gs.palmY;
+    gesturePrev.pinchDistance = gs.pinchDistance;
+    gesturePrev.hasPrev = true;
+}
+
+// 土星环光照：世界空间逐顶点计算，面朝太阳亮，背向暗
+var _ringVtx = new THREE.Vector3();
+var _ringCenter = new THREE.Vector3();
+function updateRingLighting(item) {
+    var rings = [item.ringInner, item.ringOuter];
+    for (var ri = 0; ri < rings.length; ri++) {
+        var ring = rings[ri];
+        if (!ring) continue;
+        var geo = ring.geometry;
+        var pos = geo.attributes.position;
+        var col = geo.attributes.color;
+        if (!col) continue;
+        // 首次保存原始颜色
+        if (!geo.userData.origColors) {
+            geo.userData.origColors = new Float32Array(col.array.length);
+            geo.userData.origColors.set(col.array);
+        }
+        var orig = geo.userData.origColors;
+        // 环中心世界坐标
+        ring.getWorldPosition(_ringCenter);
+        // 太阳（原点）到环的方向
+        var lightDir = _ringCenter.clone().negate().normalize();
+        var rwm = ring.matrixWorld;
+        for (var i = 0; i < pos.count; i++) {
+            // 顶点世界坐标 = ring.matrixWorld × localPos
+            _ringVtx.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(rwm);
+            // 径向方向（世界空间）
+            var dx = _ringVtx.x - _ringCenter.x;
+            var dz = _ringVtx.z - _ringCenter.z;
+            var len = Math.sqrt(dx * dx + dz * dz);
+            if (len < 0.001) continue;
+            // 光照：径向与光方向的点积
+            var dot = (dx / len) * lightDir.x + (dz / len) * lightDir.z;
+            var brightness = 0.4 + 0.6 * Math.max(0, dot);
+            var idx = i * 3;
+            col.array[idx]     = orig[idx]     * brightness;
+            col.array[idx + 1] = orig[idx + 1] * brightness;
+            col.array[idx + 2] = orig[idx + 2] * brightness;
+        }
+        col.needsUpdate = true;
+    }
+}
+
+// 旋转：绕 gestureTargetLook 球坐标旋转（写入目标位置，由 animate lerp 平滑）
+function rotateCamera(dx, dy) {
+    var target = gestureTargetLook;
+    var offset = gestureTargetPos.clone().sub(target);
+    var radius = offset.length();
+    if (radius < 0.01) return;
+
+    var theta = Math.atan2(offset.x, offset.z);
+    var phi = Math.acos(Math.max(-1, Math.min(1, offset.y / radius)));
+
+    theta -= dx * 4; // 水平灵敏度
+    phi -= dy * 4;   // 垂直灵敏度
+    phi = Math.max(0.01, Math.min(Math.PI - 0.01, phi));
+
+    offset.x = radius * Math.sin(phi) * Math.sin(theta);
+    offset.y = radius * Math.cos(phi);
+    offset.z = radius * Math.sin(phi) * Math.cos(theta);
+
+    gestureTargetPos.copy(target).add(offset);
+}
+
+// 前进：沿视线方向移动（target 同步前进，写入目标位置）
+function moveForward(delta) {
+    var direction = new THREE.Vector3();
+    camera.getWorldDirection(direction);
+    var speed = 80;
+    direction.multiplyScalar(speed * delta);
+    gestureTargetPos.add(direction);
+    gestureTargetLook.add(direction);
+}
+
+// 后退：沿视线反方向移动（target 同步后退，写入目标位置）
+function moveBackward(delta) {
+    var direction = new THREE.Vector3();
+    camera.getWorldDirection(direction);
+    var speed = 80;
+    direction.multiplyScalar(-speed * delta);
+    gestureTargetPos.add(direction);
+    gestureTargetLook.add(direction);
+}
+
+// 缩放：改变相机到 target 的距离（写入目标位置）
+function zoomCamera(ratio) {
+    var target = gestureTargetLook;
+    var offset = gestureTargetPos.clone().sub(target);
+    var newRadius = offset.length() / ratio;
+    newRadius = Math.max(1, Math.min(1500, newRadius));
+    offset.normalize().multiplyScalar(newRadius);
+    gestureTargetPos.copy(target).add(offset);
+}
+
+// ========== 启动 ==========
+init();
