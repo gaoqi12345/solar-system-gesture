@@ -8,15 +8,47 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div id="loading">加载中...</div>
+    <div id="loading" role="status" aria-live="polite">
+        <span class="loading-label">太阳系 · 正在准备</span>
+        <div class="loading-track" aria-hidden="true"><div id="loading-bar"></div></div>
+        <span id="loading-text">加载资源…</span>
+    </div>
     <div id="container"></div>
     <div id="info">
         <h2>太阳系</h2>
         <p>浏览模式：左键旋转 | 滚轮前进/后退 | 右键平移 | 点击行星聚焦 | 双击回到太阳</p>
         <p>按 <b>F</b> 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转</p>
         <p>手势控制：<b>食指</b>前进 | <b>握拳</b>后退 | <b>张开</b>旋转 | <b>比V</b>行星信息 | <b>双手</b>缩放</p>
+        <p class="shortcut-hint">空格 暂停/继续 | [ ] 减速/加速 | R 回到太阳 | G 手势开关</p>
         <div id="fps">FPS: --</div>
     </div>
+
+    <!-- 时间、速度与手势控制 -->
+    <div id="controls" class="glass-control-bar" aria-label="场景控制">
+        <button id="time-pause" type="button" aria-pressed="false">⏸ 暂停</button>
+        <div id="time-speed" class="speed-group" role="group" aria-label="时间速度">
+            <span class="control-caption">速度</span>
+            <button type="button" data-speed="0.25">0.25×</button>
+            <button type="button" data-speed="0.5">0.5×</button>
+            <button type="button" data-speed="1">1×</button>
+            <button type="button" data-speed="2">2×</button>
+            <button type="button" data-speed="5">5×</button>
+        </div>
+        <button id="gesture-toggle" type="button" aria-pressed="false">启用手势</button>
+    </div>
+
+    <!-- 默认只占一个角标，避免遮挡场景面板 -->
+    <aside id="gesture-help" class="gesture-help is-collapsed">
+        <button id="gesture-help-toggle" type="button" aria-expanded="false" aria-controls="gesture-help-list">手势速查</button>
+        <div id="gesture-help-list" class="gesture-help-list" hidden>
+            <div><span>☝️</span> 前进</div>
+            <div><span>✊</span> 后退</div>
+            <div><span>🖐️</span> 旋转</div>
+            <div><span>✌️</span> 信息</div>
+            <div><span>👌</span> 捏合选择</div>
+            <div><span>🖐️🖐️</span> 缩放</div>
+        </div>
+    </aside>
 
     <!-- 行星信息面板 -->
     <div id="planet-info" style="display:none;">
@@ -36,6 +68,7 @@
     <script src="./vendor/three/OrbitControls.js"></script>
     <script src="./vendor/three/FlyControls.js"></script>
     <script src="main.js"></script>
+    <script src="ui.js"></script>
     <script type="module" src="gesture.js"></script>
 </body>
 </html>

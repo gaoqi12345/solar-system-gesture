@@ -66,6 +66,12 @@ let canvas = null;
 let ctx = null;
 let statusEl = null;
 let handLandmarker = null;
+let modelPromise = null;
+let running = false;
+let frameCallbackHandle = null;
+let animationFrameHandle = null;
+let enablePromise = null;
+let enableRequestId = 0;
 let lastDetectAt = 0;
 let lastSampleAt = null;
 let consecutiveErrors = 0;
@@ -89,6 +95,80 @@ function updateStatus(text) {
     if (!debugMode && text === lastStatus) return;
     lastStatus = text;
     statusEl.textContent = text;
+}
+
+function dispatchGestureState(reason) {
+    window.dispatchEvent(new CustomEvent('ssg-gesture-state', {
+        detail: { enabled: running, reason }
+    }));
+}
+
+function ensureElements() {
+    statusEl = statusEl || document.getElementById('gesture-status');
+    video = video || document.getElementById('gesture-video');
+    canvas = canvas || document.getElementById('gesture-canvas');
+    ctx = canvas ? canvas.getContext('2d') : null;
+    if (canvas && !canvas.width) canvas.width = 640;
+    if (canvas && !canvas.height) canvas.height = 480;
+}
+
+function resetDisabledState() {
+    const st = window.gestureState;
+    st.ready = Boolean(handLandmarker);
+    st.enabled = false;
+    st.hands = 0;
+    st.isFist = false;
+    st.gestureType = 'unknown';
+    st.palmX = 0;
+    st.palmY = 0;
+    st.pinchDistance = 0;
+    st.edge = false;
+    st.dtMs = 0;
+    st.deltaX = 0;
+    st.deltaY = 0;
+    st.pinch = false;
+    st.confidence = 0;
+    st.detectMs = 0;
+    st.detectFps = 0;
+    st.debug = null;
+    st.seq++;
+}
+
+function stopCamera() {
+    const stream = video?.srcObject;
+    if (stream?.getTracks) {
+        for (const track of stream.getTracks()) track.stop();
+    }
+    if (video) video.srcObject = null;
+}
+
+function cancelDetection() {
+    if (frameCallbackHandle !== null && video && typeof video.cancelVideoFrameCallback === 'function') {
+        video.cancelVideoFrameCallback(frameCallbackHandle);
+    }
+    frameCallbackHandle = null;
+    if (animationFrameHandle !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(animationFrameHandle);
+    }
+    animationFrameHandle = null;
+}
+
+function storedPreference() {
+    try {
+        return localStorage.getItem('ssg-gesture');
+    } catch (error) {
+        console.warn('读取手势开关偏好失败:', error);
+        return null;
+    }
+}
+
+function savePreference(value) {
+    if (!enabledByUrl) return;
+    try {
+        localStorage.setItem('ssg-gesture', value);
+    } catch (error) {
+        console.warn('保存手势开关偏好失败:', error);
+    }
 }
 
 function resetTracking() {
@@ -294,14 +374,18 @@ function drawHand(lm) {
 }
 
 function scheduleDetection() {
-    if (!video) return;
+    if (!running || !video) return;
     if (typeof video.requestVideoFrameCallback === 'function') {
-        video.requestVideoFrameCallback(() => {
+        frameCallbackHandle = video.requestVideoFrameCallback(() => {
+            frameCallbackHandle = null;
+            if (!running) return;
             detectFrame();
             scheduleDetection();
         });
     } else {
-        requestAnimationFrame(() => {
+        animationFrameHandle = requestAnimationFrame(() => {
+            animationFrameHandle = null;
+            if (!running) return;
             detectFrame();
             scheduleDetection();
         });
@@ -309,7 +393,7 @@ function scheduleDetection() {
 }
 
 function detectFrame() {
-    if (!video || video.readyState < 2 || !handLandmarker) return;
+    if (!running || !video || video.readyState < 2 || !handLandmarker) return;
     const now = performance.now();
     if (now - lastDetectAt < intervalMs) return;
     lastDetectAt = now;
@@ -343,6 +427,24 @@ async function createLandmarker(vision) {
     }
 }
 
+function loadModel() {
+    if (handLandmarker) return Promise.resolve(handLandmarker);
+    if (!modelPromise) {
+        modelPromise = FilesetResolver.forVisionTasks(WASM_URL)
+            .then((vision) => createLandmarker(vision))
+            .then((landmarker) => {
+                handLandmarker = landmarker;
+                window.gestureState.ready = true;
+                return landmarker;
+            })
+            .catch((error) => {
+                modelPromise = null;
+                throw error;
+            });
+    }
+    return modelPromise;
+}
+
 async function getCameraStream() {
     const requested = {
         video: {
@@ -361,41 +463,109 @@ async function getCameraStream() {
     }
 }
 
-async function initGesture() {
-    statusEl = document.getElementById('gesture-status');
-    video = document.getElementById('gesture-video');
-    canvas = document.getElementById('gesture-canvas');
-    ctx = canvas ? canvas.getContext('2d') : null;
-    if (canvas) {
-        canvas.width = 640;
-        canvas.height = 480;
+async function enableGesture(reason = 'user') {
+    ensureElements();
+    if (running) return true;
+    if (enablePromise) return enablePromise;
+    const requestId = ++enableRequestId;
+    let currentPromise;
+    currentPromise = (async () => {
+        let stream = null;
+        try {
+            if (!navigator.mediaDevices?.getUserMedia) {
+                throw new Error('需要 HTTPS 或 localhost 才能使用摄像头');
+            }
+            updateStatus('请求摄像头权限...');
+            stream = await getCameraStream();
+            if (requestId !== enableRequestId) {
+                for (const track of stream.getTracks()) track.stop();
+                return false;
+            }
+            video.srcObject = stream;
+            try {
+                await video.play();
+            } catch (playError) {
+                console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
+            }
+            updateStatus('加载手势模型...');
+            await loadModel();
+            if (requestId !== enableRequestId) {
+                for (const track of stream.getTracks()) track.stop();
+                if (video?.srcObject === stream) video.srcObject = null;
+                return false;
+            }
+            running = true;
+            window.gestureState.ready = true;
+            updateStatus('就绪');
+            scheduleDetection();
+            dispatchGestureState(reason);
+            return true;
+        } catch (error) {
+            if (requestId !== enableRequestId) {
+                if (stream?.getTracks) {
+                    for (const track of stream.getTracks()) track.stop();
+                }
+                return false;
+            }
+            console.error('手势初始化失败:', error);
+            stopCamera();
+            updateStatus('摄像头/模型加载失败');
+            resetDisabledState();
+            dispatchGestureState('error');
+            return false;
+        } finally {
+            if (enablePromise === currentPromise) enablePromise = null;
+        }
+    })();
+    enablePromise = currentPromise;
+    return currentPromise;
+}
+
+function disableGesture(reason = 'user') {
+    ensureElements();
+    ++enableRequestId;
+    enablePromise = null;
+    running = false;
+    cancelDetection();
+    stopCamera();
+    if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    resetDisabledState();
+    resetTracking();
+    updateStatus('手势已关闭');
+    dispatchGestureState(reason);
+}
+
+window.ssgGesture = {
+    enable() {
+        savePreference('on');
+        return enableGesture('user');
+    },
+    disable() {
+        savePreference('off');
+        disableGesture('user');
+    },
+    isEnabled() {
+        return running;
+    },
+    isReady() {
+        return Boolean(handLandmarker);
     }
+};
+
+function initGesture() {
+    ensureElements();
     if (!enabledByUrl) {
         updateStatus('手势已禁用');
+        dispatchGestureState('url');
         return;
     }
-    try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-            updateStatus('需要 HTTPS 或 localhost 才能使用摄像头');
-            return;
-        }
-        updateStatus('请求摄像头权限...');
-        video.srcObject = await getCameraStream();
-        try {
-            await video.play();
-        } catch (playError) {
-            console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
-        }
-        updateStatus('加载手势模型...');
-        const vision = await FilesetResolver.forVisionTasks(WASM_URL);
-        handLandmarker = await createLandmarker(vision);
-        window.gestureState.ready = true;
-        updateStatus('就绪');
-        scheduleDetection();
-    } catch (error) {
-        console.error('手势初始化失败:', error);
-        updateStatus('摄像头/模型加载失败');
+    if (storedPreference() === 'off') {
+        updateStatus('手势已关闭');
+        dispatchGestureState('init');
+        return;
     }
+    dispatchGestureState('init');
+    enableGesture('init');
 }
 
 initGesture();

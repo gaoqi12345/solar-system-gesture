@@ -96,13 +96,25 @@ const PLANETS = [
 // ========== 全局变量 ==========
 let scene, camera, renderer, controls;
 let sun, planets = [], starField;
-const textureLoader = new THREE.TextureLoader();
+var loadManager = new THREE.LoadingManager();
+loadManager.onProgress = function(url, loaded, total) {
+    window.dispatchEvent(new CustomEvent('ssg-load-progress', {
+        detail: { loaded: loaded, total: total }
+    }));
+};
+loadManager.onLoad = function() {
+    var loading = document.getElementById('loading');
+    if (loading) loading.style.display = 'none';
+    window.dispatchEvent(new CustomEvent('ssg-load-done', { detail: {} }));
+};
+const textureLoader = new THREE.TextureLoader(loadManager);
 
 // 自由飞行控制
 let flyControls = null;
 let controlMode = 'orbit'; // 'orbit' | 'fly'
 let raycaster, mouse;
 let focusTarget = null; // 平滑聚焦目标
+var focusRef = null; // 当前持续跟随的目标（行星条目或太阳）
 let sunGlows = []; // 太阳三层日晕引用
 let lensFlareSprites = []; // 太阳镜头光晕的幽灵光斑（屏幕空间，animate 更新）
 let ghostPrevNdc = []; // 幽灵光斑上一帧 NDC 位置（用于 lerp 平滑）
@@ -117,6 +129,19 @@ let gestureCamInited = false; // 首次使用手势时初始化目标
 let gestureLastSeq = -1;      // 已消费的手势样本序号（同一检测样本不重复应用）
 let gesturePrevHands = 0;     // 上一样本手数（变化时重置缩放基准，防跳变）
 let gesturePrevPinch = 0;     // 上一样本掌心间距（双手缩放基准）
+var gesturePrevType = 'unknown';
+var gestureLastPinchSelect = 0;
+
+var timeState = { paused: false, speed: 1 };
+function simDelta(delta) {
+    return timeState.paused ? 0 : delta * timeState.speed;
+}
+
+function dispatchTimeState() {
+    window.dispatchEvent(new CustomEvent('ssg-time-state', {
+        detail: { paused: timeState.paused, speed: timeState.speed }
+    }));
+}
 
 // ========== 运行参数（URL 可覆盖，便于调参：?sens=3.5&speed=45）==========
 function numParam(name, def) {
@@ -140,6 +165,12 @@ var _ghostPosVec = new THREE.Vector3();
 var _ringCenterTmp = new THREE.Vector3();
 var _moveDirVec = new THREE.Vector3();
 var _offsetVec = new THREE.Vector3();
+var _focusLiveVec = new THREE.Vector3();
+var _focusOffsetVec = new THREE.Vector3();
+var _focusPrevLiveVec = new THREE.Vector3();
+var _focusMoveVec = new THREE.Vector3();
+var focusRefPrev = null;   // 上一次跟随的目标引用（切换时重置同步平移基准）
+var focusPrevValid = false; // 是否已有上一帧的目标世界坐标
 
 // ========== 纹理加载辅助函数 ==========
 function loadTexture(path) {
@@ -227,10 +258,15 @@ function init() {
 
         // 事件监听
         window.addEventListener('resize', onWindowResize);
-
-        // 隐藏加载提示
-        var loading = document.getElementById('loading');
-        if (loading) loading.style.display = 'none';
+        controls.addEventListener('start', function() {
+            focusRef = null;
+            focusTarget = null;
+        });
+        setTimeout(function() {
+            var loading = document.getElementById('loading');
+            if (loading) loading.style.display = 'none';
+        }, 10000);
+        dispatchTimeState();
 
         // 开始动画
         animate();
@@ -834,7 +870,32 @@ function onWindowResize() {
 
 // ========== 键盘事件（F 切换飞行模式）==========
 function onKeyDown(e) {
-    if (e.key === 'f' || e.key === 'F') {
+    var tagName = e.target && e.target.tagName;
+    if (tagName === 'INPUT' || tagName === 'BUTTON' || tagName === 'SELECT' || tagName === 'TEXTAREA') return;
+    if (e.key === ' ' || e.key === 'Space') {
+        e.preventDefault();
+        window.SSG.time.togglePause();
+    } else if (e.key === '[' || e.key === ']') {
+        e.preventDefault();
+        var presets = [0.25, 0.5, 1, 2, 5];
+        var idx = 0;
+        var bestDiff = Infinity;
+        for (var pi = 0; pi < presets.length; pi++) {
+            var diff = Math.abs(presets[pi] - timeState.speed);
+            if (diff < bestDiff) { bestDiff = diff; idx = pi; }
+        }
+        if (e.key === '[') idx = Math.max(0, idx - 1);
+        else idx = Math.min(presets.length - 1, idx + 1);
+        window.SSG.time.setSpeed(presets[idx]);
+    } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        window.SSG.camera.resetView();
+    } else if (e.key === 'g' || e.key === 'G') {
+        e.preventDefault();
+        if (window.SSG.gesture.isEnabled()) window.SSG.gesture.disable();
+        else window.SSG.gesture.enable();
+    } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
         toggleControlMode();
     }
 }
@@ -845,6 +906,7 @@ function toggleControlMode() {
         controlMode = 'fly';
         controls.enabled = false;
         focusTarget = null;
+        focusRef = null;
     } else {
         controlMode = 'orbit';
         controls.enabled = true;
@@ -932,13 +994,9 @@ var _gestureDirVec = new THREE.Vector3(); // 相机朝向（复用，避免每�
 var _gestureToVec = new THREE.Vector3(); // 相机→行星向量
 var _gestureNdcVec = new THREE.Vector3(); // 行星世界坐标 / NDC 投影
 var gestureInfoLastUpdate = 0;
-// 取相机前方（且在画面内）距离最近的一颗行星，复用现有单行星信息面板
-function showNearestPlanetInfo(now) {
-    if (!planetInfoEl) return;
+// 取相机前方（且在画面内）距离最近的一颗行星或太阳
+function findNearestInFront() {
     // 节流：0.4s 内不重复刷新，防止面板内容闪烁
-    if (now - gestureInfoLastUpdate < 400) return;
-    gestureInfoLastUpdate = now;
-
     camera.getWorldDirection(_gestureDirVec);
     var best = null;
     var bestDist = Infinity;
@@ -954,7 +1012,7 @@ function showNearestPlanetInfo(now) {
         var d = _gestureToVec.lengthSq();
         if (d < bestDist) {
             bestDist = d;
-            best = item;
+            best = { item: item };
         }
     }
     // 太阳也参与"前方最近目标"（朝太阳比 V 手势时可见其简介）
@@ -967,17 +1025,21 @@ function showNearestPlanetInfo(now) {
                 var ds = _gestureToVec.lengthSq();
                 if (ds < bestDist) {
                     bestDist = ds;
-                    best = { data: SUN_DATA };
+                    best = { sun: true };
                 }
             }
         }
     }
-    if (best) {
-        showPlanetInfo(best.data);
-    } else {
-        // 前方画面内没有行星（如朝向太空）→ 不显示
-        hidePlanetInfo();
-    }
+    return best;
+}
+
+function showNearestPlanetInfo(now) {
+    if (!planetInfoEl) return;
+    if (now - gestureInfoLastUpdate < 400) return;
+    gestureInfoLastUpdate = now;
+    var hit = findNearestInFront();
+    if (hit) showPlanetInfo(hit.sun ? SUN_DATA : hit.item.data);
+    else hidePlanetInfo();
 }
 
 if (planetInfoCloseEl) {
@@ -1004,26 +1066,55 @@ function onClickCanvas(e) {
         focusTarget = hit.getWorldPosition(new THREE.Vector3());
         // 太阳：直接显示简介
         if (hit === sun) {
+            focusRef = { sun: true };
             showPlanetInfo(SUN_DATA);
             return;
         }
         // 找到对应行星数据并显示信息面板
         for (var i = 0; i < planets.length; i++) {
             if (planets[i].planet === hit) {
+                focusRef = planets[i];
                 showPlanetInfo(planets[i].data);
                 break;
             }
         }
     } else {
         hidePlanetInfo();
+        focusRef = null;
+        focusTarget = null;
     }
 }
 
 // ========== 双击回到太阳 ==========
 function onDblClickCanvas(e) {
-    if (controlMode !== 'orbit') return;
+    resetView();
+}
+
+function resetView() {
+    if (controlMode === 'fly') toggleControlMode();
+    focusRef = null;
     focusTarget = new THREE.Vector3(0, 0, 0);
     hidePlanetInfo();
+}
+
+function focusByName(name) {
+    if (name === 'Sun') {
+        if (controlMode === 'fly') toggleControlMode();
+        focusRef = { sun: true };
+        focusTarget = new THREE.Vector3(0, 0, 0);
+        showPlanetInfo(SUN_DATA);
+        return true;
+    }
+    for (var i = 0; i < planets.length; i++) {
+        if (planets[i].data.name === name) {
+            if (controlMode === 'fly') toggleControlMode();
+            focusRef = planets[i];
+            focusTarget = planets[i].planet.getWorldPosition(new THREE.Vector3());
+            showPlanetInfo(planets[i].data);
+            return true;
+        }
+    }
+    return false;
 }
 
 // ========== 动画循环 ==========
@@ -1055,7 +1146,7 @@ function animate() {
     // 太阳自转和光晕脉动
     if (sun) {
         // 0.0005/帧 @60fps → 0.03/秒（与帧率无关）
-        sun.rotation.y += 0.03 * delta;
+        sun.rotation.y += 0.03 * simDelta(delta);
         
         // 相机进入太阳内部时淡出日晕（避免遮挡视线）
         var camDist = camera.position.length();
@@ -1072,14 +1163,14 @@ function animate() {
     // 行星运动（速率已按 60fps 标定为"每秒"，乘 delta 后与帧率无关）
     planets.forEach(function(item) {
         // 公转
-        item.pivot.rotation.y += item.orbitRadPerSec * delta;
+        item.pivot.rotation.y += item.orbitRadPerSec * simDelta(delta);
 
         // 自转
-        item.planet.rotation.y += item.spinPerSec * delta;
+        item.planet.rotation.y += item.spinPerSec * simDelta(delta);
 
         // 云层独立旋转
         if (item.clouds) {
-            item.clouds.rotation.y += item.cloudPerSec * delta;
+            item.clouds.rotation.y += item.cloudPerSec * simDelta(delta);
         }
 
         // 土星环光照：只更新环中心（世界坐标）uniform，亮度在顶点着色器计算
@@ -1090,12 +1181,12 @@ function animate() {
 
     // 星空缓慢旋转（0.00005/帧 @60fps）
     if (starField) {
-        starField.rotation.y += 0.003 * delta;
+        starField.rotation.y += 0.003 * simDelta(delta);
     }
 
     // 轨道流动粒子
     orbitDots.forEach(function(od) {
-        od.angle += od.speed * delta;
+        od.angle += od.speed * simDelta(delta);
         od.mesh.position.set(
             Math.cos(od.angle) * od.distance,
             0,
@@ -1108,11 +1199,39 @@ function animate() {
     var useGesture = !!(gs && gs.ready && gs.enabled);
 
     // 聚焦目标平滑过渡（浏览模式；手势接管时暂停，避免两套相机目标互相拉扯）
-    if (controlMode === 'orbit' && focusTarget && !useGesture) {
-        controls.target.lerp(focusTarget, 0.08);
-        if (controls.target.distanceTo(focusTarget) < 0.5) {
-            controls.target.copy(focusTarget);
-            focusTarget = null;
+    if (controlMode === 'orbit' && !useGesture) {
+        if (focusRef) {
+            var liveFocus = focusRef.sun ? _focusLiveVec.set(0, 0, 0) : focusRef.planet.getWorldPosition(_focusLiveVec);
+            if (focusRef !== focusRefPrev) {
+                focusRefPrev = focusRef;
+                focusPrevValid = false;
+            }
+            // 先把相机与目标随行星同步平移：行星公转很快，若只做径向修正，
+            // "沿视线方向"的位移会把距离稳态值抬高（d* = 期望距离 + c/f），无法收敛到目标距离
+            if (focusPrevValid) {
+                _focusMoveVec.copy(liveFocus).sub(_focusPrevLiveVec);
+                camera.position.add(_focusMoveVec);
+                controls.target.add(_focusMoveVec);
+            }
+            _focusPrevLiveVec.copy(liveFocus);
+            focusPrevValid = true;
+
+            controls.target.lerp(liveFocus, Math.min(1, 20 * delta));
+            focusTarget = liveFocus;
+
+            var focusRadius = focusRef.sun ? SUN_RADIUS : focusRef.data.size;
+            var focusLen = _focusOffsetVec.copy(camera.position).sub(liveFocus).length();
+            if (focusLen > 0.001) {
+                var desiredLen = focusRadius * 5;
+                var newLen = focusLen + (desiredLen - focusLen) * Math.min(1, 6 * delta);
+                camera.position.copy(liveFocus).add(_focusOffsetVec.multiplyScalar(newLen / focusLen));
+            }
+        } else {
+            focusRefPrev = null;
+            focusPrevValid = false;
+            if (focusTarget) {
+                controls.target.lerp(focusTarget, Math.min(1, 6 * delta));
+            }
         }
     }
 
@@ -1144,6 +1263,7 @@ function animate() {
             gestureLastSeq = -1;
             gesturePrevHands = 0;
             gesturePrevPinch = 0;
+            gesturePrevType = 'unknown';
             gestureCamInited = false; // 下次激活重新初始化
         }
         gestureWasActive = false;
@@ -1200,6 +1320,21 @@ function applyGestureControl(gs) {
     if (gs.seq === gestureLastSeq) return; // 同一检测样本不重复应用
     gestureLastSeq = gs.seq;
 
+    if (gs.gestureType === 'pinch' && gesturePrevType !== 'pinch' &&
+        performance.now() - gestureLastPinchSelect > 800) {
+        var pinchHit = findNearestInFront();
+        if (pinchHit && pinchHit.item) {
+            focusRef = pinchHit.item;
+            showPlanetInfo(pinchHit.item.data);
+        } else if (pinchHit && pinchHit.sun) {
+            focusRef = { sun: true };
+            showPlanetInfo(SUN_DATA);
+        } else {
+            hidePlanetInfo();
+        }
+        gestureLastPinchSelect = performance.now();
+    }
+
     // 手数变化：重置缩放基准，避免第二只手进入瞬间 ratio 爆炸
     if (gs.hands !== gesturePrevHands) {
         gesturePrevHands = gs.hands;
@@ -1235,6 +1370,7 @@ function applyGestureControl(gs) {
         }
         gesturePrevPinch = gs.pinchDistance;
     }
+    gesturePrevType = gs.gestureType;
 }
 
 // 旋转：绕 gestureTargetLook 球坐标旋转（写入目标位置，由 animate lerp 平滑）
@@ -1289,6 +1425,55 @@ function zoomCamera(ratio) {
     offset.normalize().multiplyScalar(newRadius);
     gestureTargetPos.copy(target).add(offset);
 }
+
+// ========== 对外 API ==========
+window.SSG = {
+    time: {
+        togglePause: function() {
+            timeState.paused = !timeState.paused;
+            dispatchTimeState();
+            return timeState.paused;
+        },
+        setPaused: function(v) {
+            timeState.paused = !!v;
+            dispatchTimeState();
+        },
+        setSpeed: function(mult) {
+            var value = Number(mult);
+            if (!isFinite(value)) value = 1;
+            timeState.speed = clampNum(value, 0.05, 20);
+            dispatchTimeState();
+        },
+        getState: function() {
+            return { paused: timeState.paused, speed: timeState.speed };
+        }
+    },
+    camera: {
+        focusByName: focusByName,
+        resetView: resetView
+    },
+    gesture: {
+        enable: function() {
+            if (window.ssgGesture && typeof window.ssgGesture.enable === 'function') {
+                return Promise.resolve(window.ssgGesture.enable()).then(function(result) {
+                    return result !== false;
+                });
+            }
+            return Promise.resolve(false);
+        },
+        disable: function() {
+            if (window.ssgGesture && typeof window.ssgGesture.disable === 'function') {
+                window.ssgGesture.disable();
+            }
+        },
+        isEnabled: function() {
+            var gesture = window.ssgGesture;
+            if (!gesture) return false;
+            if (typeof gesture.isEnabled === 'function') return !!gesture.isEnabled();
+            return !!(window.gestureState && window.gestureState.enabled);
+        }
+    }
+};
 
 // ========== 启动 ==========
 init();

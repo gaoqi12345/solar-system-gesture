@@ -9,7 +9,8 @@ html, body {
     height: 100%;
     overflow: hidden;
     background: #000;
-    font-family: 'Segoe UI', Arial, sans-serif;
+    color: #fff;
+    font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 
 #container {
@@ -47,6 +48,13 @@ canvas {
 #info p {
     font-size: 12px;
     color: #ccc;
+    line-height: 1.6;
+}
+
+#info .shortcut-hint {
+    margin-top: 6px;
+    color: #a8c7ff;
+    font-size: 11px;
 }
 
 /* 加载提示 */
@@ -55,9 +63,251 @@ canvas {
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
+    width: min(310px, calc(100vw - 40px));
+    padding: 18px 20px;
     color: #fff;
     font-size: 16px;
+    text-align: center;
+    background: rgba(13, 19, 39, 0.78);
+    border: 1px solid rgba(170, 203, 255, 0.24);
+    border-radius: 16px;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.48), inset 0 1px rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(18px);
     z-index: 1000;
+}
+
+.loading-label {
+    display: block;
+    margin-bottom: 13px;
+    color: #e9f1ff;
+    font-size: 13px;
+    letter-spacing: 0.12em;
+}
+
+.loading-track {
+    height: 5px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+#loading-bar {
+    width: 0%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #72a6ff, #b68cff, #ffd27b);
+    box-shadow: 0 0 14px rgba(132, 169, 255, 0.75);
+    transition: width 0.28s ease;
+}
+
+#loading-text {
+    display: block;
+    margin-top: 10px;
+    color: rgba(221, 232, 255, 0.72);
+    font-size: 11px;
+}
+
+/* 底部玻璃拟态控制条 */
+#controls {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    z-index: 300;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    max-width: calc(100vw - 40px);
+    padding: 9px;
+    transform: translateX(-50%);
+    border: 1px solid rgba(177, 207, 255, 0.22);
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(21, 29, 58, 0.82), rgba(15, 16, 34, 0.7));
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.42), inset 0 1px rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(18px) saturate(130%);
+}
+
+#controls button,
+#gesture-help button {
+    border: 1px solid rgba(205, 222, 255, 0.2);
+    border-radius: 9px;
+    padding: 7px 11px;
+    color: rgba(237, 243, 255, 0.88);
+    background: rgba(255, 255, 255, 0.075);
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+#controls button:hover,
+#gesture-help button:hover {
+    border-color: rgba(159, 194, 255, 0.55);
+    background: rgba(126, 164, 255, 0.18);
+    transform: translateY(-1px);
+}
+
+#controls button:focus-visible,
+#gesture-help button:focus-visible {
+    outline: 2px solid #9cc4ff;
+    outline-offset: 2px;
+}
+
+#controls button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+#controls button.is-active {
+    border-color: rgba(255, 211, 126, 0.82);
+    color: #ffe2a3;
+    background: linear-gradient(135deg, rgba(255, 192, 93, 0.24), rgba(141, 117, 255, 0.2));
+    box-shadow: 0 0 16px rgba(255, 189, 92, 0.14);
+}
+
+/* 手势开启状态：比速度档位更克制，但仍能一眼辨认 */
+#gesture-toggle[aria-pressed="true"] {
+    border-color: rgba(128, 210, 193, 0.62);
+    color: #b9f0df;
+    background: linear-gradient(135deg, rgba(67, 168, 151, 0.18), rgba(102, 132, 224, 0.13));
+    box-shadow: 0 0 13px rgba(70, 190, 169, 0.16), inset 0 1px rgba(189, 255, 239, 0.08);
+}
+
+.speed-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.control-caption {
+    margin: 0 2px 0 3px;
+    color: rgba(197, 211, 241, 0.6);
+    font-size: 11px;
+}
+
+/* 紧凑手势速查：默认是右侧角标，展开后仍在摄像头面板上方 */
+#gesture-help {
+    position: fixed;
+    right: 20px;
+    bottom: 112px;
+    z-index: 250;
+    color: #e8efff;
+}
+
+#gesture-help.is-collapsed #gesture-help-toggle {
+    padding: 6px 9px;
+    color: rgba(221, 232, 255, 0.78);
+    background: rgba(18, 26, 52, 0.72);
+    backdrop-filter: blur(12px);
+}
+
+.gesture-help-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(90px, 1fr));
+    gap: 7px 13px;
+    width: 220px;
+    margin-top: 7px;
+    padding: 12px;
+    border: 1px solid rgba(177, 207, 255, 0.2);
+    border-radius: 13px;
+    background: rgba(18, 24, 48, 0.88);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(15px);
+    font-size: 11px;
+}
+
+.gesture-help-list div {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: rgba(224, 232, 250, 0.8);
+}
+
+.gesture-help-list span {
+    min-width: 29px;
+    font-size: 16px;
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    #info {
+        top: 10px;
+        left: 10px;
+        max-width: min(330px, calc(100vw - 20px));
+        padding: 10px 12px;
+        border-radius: 9px;
+    }
+
+    #info h2 {
+        margin-bottom: 4px;
+        font-size: 15px;
+    }
+
+    #info p {
+        font-size: 10px;
+    }
+
+    #info .shortcut-hint {
+        display: none;
+    }
+
+    #controls {
+        bottom: 10px;
+        gap: 5px;
+        max-width: calc(100vw - 20px);
+        padding: 7px;
+        border-radius: 13px;
+    }
+
+    #controls button {
+        padding: 6px 8px;
+        font-size: 11px;
+    }
+
+    .speed-group {
+        gap: 2px;
+    }
+
+    .control-caption {
+        display: none;
+    }
+
+    #gesture-help {
+        display: none;
+    }
+
+    #planet-info {
+        top: 72px;
+        left: 10px;
+        min-width: 0;
+        max-width: calc(100vw - 20px);
+        padding: 10px 12px;
+    }
+}
+
+@media (max-width: 460px) {
+    #controls {
+        flex-wrap: wrap;
+        width: calc(100vw - 20px);
+    }
+
+    #time-pause,
+    #gesture-toggle {
+        flex: 1 1 42%;
+    }
+
+    #time-speed {
+        order: 3;
+        flex: 1 1 100%;
+        justify-content: center;
+    }
+
+    #controls #time-speed button {
+        flex: 1;
+        padding-left: 4px;
+        padding-right: 4px;
+    }
 }
 
 /* 摄像头手势面板 */
@@ -101,6 +351,33 @@ canvas {
     font-size: 11px;
     padding: 4px 8px;
     text-align: center;
+}
+
+/*
+ * 移动端底部安全区（必须放在 #gesture-panel 的基础规则之后）。
+ * <=460px 的控制条固定为两行，按约 84px 高度预留 132px 的底部空间；
+ * 461~768px 为单行控制条，预留 76px。两档均额外保留约 10px 间距。
+ * 桌面端不覆盖基础 bottom:20px，保持原布局。
+ */
+@media (min-width: 461px) and (max-width: 768px) {
+    #gesture-panel {
+        right: 10px;
+        bottom: 76px;
+        width: 170px;
+    }
+}
+
+@media (max-width: 460px) {
+    #gesture-panel {
+        right: 10px;
+        bottom: 132px;
+        width: 170px;
+    }
+
+    /* 速查卡片在移动端整体移除，不留下按钮、边框或裁剪残片。 */
+    #gesture-help {
+        display: none;
+    }
 }
 
 /* 行星信息面板 */

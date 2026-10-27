@@ -14,14 +14,18 @@
   - 🖐️ 张开手掌：旋转视角
   - ✌️ V 手势：查看附近行星信息
   - 🖐️🖐️ 双手：缩放
-  - 👌 拇指-食指捏合：已识别（预留，暂未绑定动作）
+  - 👌 拇指-食指捏合：对相机前方最近的行星（或太阳）自动取景并显示信息
+- **手势隐私开关**：控制条上的「启用手势 / 关闭手势」按钮；关闭后立即停止摄像头轨道（熄灭指示灯），选择会写入 localStorage 记住（`?nogesture=1` 可一次性禁用且不记忆）
 - **键鼠控制**：
   - 左键拖拽：旋转
   - 滚轮：前进/后退
   - 右键拖拽：平移
-  - 点击行星：聚焦并显示信息
+  - 点击行星：自动取景（平滑推近 + 持续跟随）并显示信息
   - 双击：回到太阳
   - 按 F：切换自由飞行模式
+- **时间控制**：暂停/继续与 0.25×～5× 倍速（控制条按钮或快捷键），作用于行星公转/自转等全部仿真运动
+- **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | R 回到太阳 | G 手势开关
+- **加载进度**：纹理加载进度条，加载完成后进入场景
 - **丰富的视觉效果**：
   - 太阳多层日晕和镜头光晕
   - 行星自转和公转动画
@@ -70,6 +74,7 @@ solar-system-gesture/
 ├── main.js                 # 主程序（场景、行星、动画、手势→相机映射）
 ├── gesture.js              # 手势识别模块（MediaPipe 取样 + 状态输出）
 ├── gesture-core.js         # 手势纯逻辑（滤波/判定/稳定器，可在 Node 下直接单测）
+├── ui.js                   # UI 装配（控制条/加载进度/手势开关，不含渲染逻辑）
 ├── style.css               # 样式文件
 ├── tests/
 │   └── gesture-core.test.mjs   # 手势逻辑单元测试（node --test）
@@ -101,7 +106,7 @@ solar-system-gesture/
 | 🖐️ 张开手掌 | 旋转 | 掌心移动控制视角旋转 |
 | ✌️ V 手势 | 查看信息 | 显示相机前方最近行星信息 |
 | 🖐️🖐️ 双手 | 缩放 | 双手间距控制缩放比例 |
-| 👌 捏合 | 预留 | 拇指-食指捏合已被识别，暂未绑定动作 |
+| 👌 捏合 | 聚焦选择 | 对相机前方最近的行星/太阳执行自动取景并显示信息 |
 
 识别流程：MediaPipe 21 关键点 → 逐指滞回弯曲判定（双阈值防抖）→ One Euro 滤波（自适应降噪）→ 按手势时间稳定（80~120ms 门槛）→ 写入 `window.gestureState` 供 `main.js` 消费；每个检测样本只应用一次（`seq`），位移按样本间隔计算，与渲染帧率无关。
 
@@ -122,6 +127,37 @@ solar-system-gesture/
 | `cpu` | - | `1` 强制 CPU 推理（默认 GPU，失败自动回退 CPU） |
 | `nogesture` | - | `1` 完全禁用手势（不请求摄像头，纯键鼠浏览） |
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
+
+手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
+
+## 运行时 API
+
+页面加载后可在控制台调用（UI 与扩展脚本使用同一套接口）：
+
+```js
+// 时间控制
+SSG.time.togglePause();          // 返回新的 paused
+SSG.time.setPaused(true);
+SSG.time.setSpeed(2);            // clamp 0.05 ~ 20
+SSG.time.getState();             // { paused, speed }
+
+// 相机
+SSG.camera.focusByName('Earth'); // 自动取景并持续跟随；找不到返回 false
+SSG.camera.resetView();          // 回到太阳
+
+// 手势开关（关闭会停止摄像头轨道，熄灭指示灯）
+SSG.gesture.enable();            // 等价 ssgGesture.enable() -> Promise<boolean>
+SSG.gesture.disable();
+SSG.gesture.isEnabled();
+
+// window 事件
+// 'ssg-time-state'    { paused, speed }
+// 'ssg-gesture-state' { enabled, reason: 'init' | 'user' | 'url' | 'error' }
+// 'ssg-load-progress' { loaded, total }
+// 'ssg-load-done'     {}
+```
+
+配合 `?debug=1` 可在控制台访问 `window.__ssgDebug`（planets / camera / renderer / controls / config）观察与调参。
 
 ## 测试
 
