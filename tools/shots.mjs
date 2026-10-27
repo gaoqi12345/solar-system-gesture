@@ -88,6 +88,34 @@ const browser = await launchBrowser();
     await context.close();
 }
 
+// 卫星特写（聚焦木星；清掉聚焦高亮环，并固定四颗卫星角位以便示意）
+{
+    const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
+    await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
+    await page.waitForTimeout(9000);
+    await page.evaluate(() => {
+        window.SSG.camera.focusByName('Jupiter');
+    });
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => {
+        const debug = window.__ssgDebug;
+        // 拉近到能同时看到四条卫星轨道
+        const offset = debug.camera.position.clone().sub(debug.controls.target);
+        debug.camera.position.copy(debug.controls.target).add(offset.multiplyScalar(1.75));
+        // 清掉聚焦状态（隐藏高亮环、停止跟随），不影响当前机位
+        debug.controls.dispatchEvent({ type: 'start' });
+        // 固定卫星角位，避免某颗恰好被木星遮住
+        const moons = debug.planets[4].moons || [];
+        const angles = [0.35, 1.95, 3.45, 5.05];
+        moons.forEach((moon, index) => {
+            moon.pivot.rotation.y = angles[index] ?? index * 1.5;
+        });
+    });
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: path.join(OUTPUT, 'moons.png') });
+    await context.close();
+}
+
 await browser.close();
 await server.close();
 console.log(`截图已保存到 ${OUTPUT}`);

@@ -124,6 +124,17 @@ export function readState(page) {
             scale: window.SSG?.scale ? window.SSG.scale.getMode() : null,
             earthAngle: d?.planets?.[2]?.pivot?.rotation.y ?? null,
             jupiter: jupiter ? { size: Number(jupiter.planet.scale.x.toFixed(2)), x: Number(jupiter.planet.position.x.toFixed(2)) } : null,
+            moons: d?.planets?.map((item) => ({
+                name: item.data?.name,
+                size: Number(item.planet.scale.x.toFixed(3)),
+                moons: (item.moons || []).map((moon) => ({
+                    name: moon.name,
+                    ratio: Number(moon.ratio),
+                    orbit: Number(moon.orbitRadius),
+                    period: Number(moon.periodSec),
+                    meshScale: Number(moon.mesh.scale.x.toFixed(4))
+                }))
+            })) ?? null,
             camEarthDist: d ? d.camera.position.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetEarthDist: d ? d.controls.target.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetLen: d ? d.controls.target.length() : null,

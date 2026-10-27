@@ -93,6 +93,24 @@ const PLANETS = [
     }
 ];
 
+// 演示卫星数据（按轨道由内到外排列；显示值在创建场景时由真实数据换算）
+const DEMO_MOONS = [
+    { parent: 'Earth', name: 'Moon', nameCN: '月球', radiusKm: 1737.4, periodDays: 27.32, color: 0xb8b8b8 },
+    { parent: 'Mars', name: 'Phobos', nameCN: '火卫一', radiusKm: 11.3, periodDays: 0.319, color: 0x6f6a63 },
+    { parent: 'Mars', name: 'Deimos', nameCN: '火卫二', radiusKm: 6.2, periodDays: 1.263, color: 0x7a746c },
+    { parent: 'Jupiter', name: 'Io', nameCN: '木卫一', radiusKm: 1821.6, periodDays: 1.769, color: 0xd8c06a },
+    { parent: 'Jupiter', name: 'Europa', nameCN: '木卫二', radiusKm: 1560.8, periodDays: 3.551, color: 0xd9d4c8 },
+    { parent: 'Jupiter', name: 'Ganymede', nameCN: '木卫三', radiusKm: 2634.1, periodDays: 7.155, color: 0xa89c8c },
+    { parent: 'Jupiter', name: 'Callisto', nameCN: '木卫四', radiusKm: 2410.3, periodDays: 16.689, color: 0x6d6259 },
+    { parent: 'Saturn', name: 'Titan', nameCN: '土卫六', radiusKm: 2574.7, periodDays: 15.945, color: 0xc98a3a },
+    { parent: 'Neptune', name: 'Triton', nameCN: '海卫一', radiusKm: 1353.4, periodDays: -5.877, color: 0xc9b8b0 }
+];
+var DEMO_MOON_NAMES = DEMO_MOONS.reduce(function(result, moon) {
+    if (!result[moon.parent]) result[moon.parent] = [];
+    result[moon.parent].push(moon.nameCN);
+    return result;
+}, {});
+
 // ========== 全局变量 ==========
 let scene, camera, renderer, controls;
 let sun, planets = [], starField;
@@ -594,8 +612,78 @@ function createRingMaterial() {
 }
 
 // ========== 创建行星 ==========
+// 按当前母星显示半径计算卫星轨道半径（单位：母星半径）
+function getMoonOrbitRadius(size, count, index) {
+    // 内边界 2.0 倍母星半径：保证卫星与行星表面有明确净空（1.6 倍在聚焦画面里显得贴边）
+    var lo = 2.0;
+    var hi = Math.max(lo * 2.0, Math.min(4.6, 50 / size));
+    var t = count === 1 ? 0.65 : index / (count - 1);
+    return lo * Math.pow(hi / lo, t);
+}
+
+// 创建卫星系统：容器与行星同级，避免卫星跟随行星自转
+function createMoonSystem(data, geometry) {
+    var moonData = DEMO_MOONS.filter(function(moon) { return moon.parent === data.name; });
+    var moonSystem = new THREE.Object3D();
+    moonSystem.position.x = data.distance;
+    moonSystem.scale.setScalar(data.size);
+    var moons = [];
+    if (moonData.length === 0) return { system: null, moons: moons };
+
+    var parentReal = PLANET_REAL_DATA[data.name];
+    var parentRadiusKm = parentReal ? parentReal.radiusKm : 6371;
+    var previousPeriodSec = 0;
+
+    moonData.forEach(function(moon, index) {
+        var ratio = clampNum(0.42 * Math.pow(moon.radiusKm / parentRadiusKm, 0.35), 0.10, 0.30);
+        var orbitRadius = getMoonOrbitRadius(data.size, moonData.length, index);
+        var periodSec = Math.max(6, Math.abs(moon.periodDays) / 365.25 * 1000);
+        if (periodSec <= previousPeriodSec) periodSec = previousPeriodSec * 1.15;
+        periodSec = Math.min(90, periodSec);
+        previousPeriodSec = periodSec;
+        if (moon.periodDays < 0) periodSec = -periodSec;
+
+        // 卫星轨道线使用单位圆，再由轨道半径缩放；moonSystem 再按母星尺寸缩放
+        var points = [];
+        for (var i = 0; i <= 64; i++) {
+            var angle = (i / 64) * Math.PI * 2;
+            points.push(new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)));
+        }
+        var orbitLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(points),
+            new THREE.LineBasicMaterial({ color: 0x8899bb, transparent: true, opacity: 0.18 })
+        );
+        orbitLine.scale.setScalar(orbitRadius);
+        moonSystem.add(orbitLine);
+
+        var moonPivot = new THREE.Object3D();
+        moonPivot.rotation.y = Math.random() * Math.PI * 2;
+        var moonMesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+            color: moon.color,
+            roughness: 0.9,
+            metalness: 0.02
+        }));
+        moonMesh.scale.setScalar(ratio);
+        moonMesh.position.x = orbitRadius;
+        moonPivot.add(moonMesh);
+        moonSystem.add(moonPivot);
+        moons.push({
+            name: moon.nameCN,
+            pivot: moonPivot,
+            mesh: moonMesh,
+            orbitLine: orbitLine,
+            orbitRadius: orbitRadius,
+            periodSec: periodSec,
+            ratio: ratio,
+            color: moon.color
+        });
+    });
+    return { system: moonSystem, moons: moons };
+}
+
 function createPlanets() {
     var geometry = new THREE.SphereGeometry(1, 32, 32);
+    var moonGeometry = new THREE.SphereGeometry(1, 16, 16);
 
     PLANETS.forEach(function(data) {
         // 轨道容器（随机起始角，避免八颗行星初始排成一条线）
@@ -748,6 +836,9 @@ function createPlanets() {
         label.position.set(data.distance, data.size + 3, 0);
         pivot.add(label);
 
+        var moonInfo = createMoonSystem(data, moonGeometry);
+        if (moonInfo.system) pivot.add(moonInfo.system);
+
         planets.push({
             index: planets.length,
             pivot: pivot,
@@ -758,6 +849,8 @@ function createPlanets() {
             ringInner: innerRing || null,
             ringOuter: outerRing || null,
             label: label,
+            moonSystem: moonInfo.system,
+            moons: moonInfo.moons,
             data: data,
             stylizedSize: data.size,
             stylizedDistance: data.distance,
@@ -1071,6 +1164,17 @@ function updateScaleMix(delta) {
             item.atmosphere.scale.setScalar(size);
             item.atmosphere.position.x = dist;
         }
+        // 轨道半径需随母星显示尺寸重算；ratio、周期和颜色保持不变
+        item.moons.forEach(function(moon, moonIndex) {
+            var orbitRadius = getMoonOrbitRadius(size, item.moons.length, moonIndex);
+            moon.orbitRadius = orbitRadius;
+            moon.mesh.position.x = orbitRadius;
+            moon.orbitLine.scale.setScalar(orbitRadius);
+        });
+        if (item.moonSystem) {
+            item.moonSystem.position.x = dist;
+            item.moonSystem.scale.setScalar(size);
+        }
         item.label.position.set(dist, size + 3, 0);
 
         var orbit = orbitRefs[item.index];
@@ -1133,6 +1237,7 @@ function showPlanetInfo(data) {
                 '赤道半径: ' + info.radiusKm.toLocaleString() + ' km<br>' +
                 '质量: ' + info.massKg + ' kg<br>' +
                 '已知卫星: ' + info.moons + ' 颗<br>' +
+                (DEMO_MOON_NAMES[data.name] ? '演示卫星: ' + DEMO_MOON_NAMES[data.name].join('、') + '（尺寸与轨道已放大以便观察）<br>' : '') +
                 '相当于 ' + formatEarthTimes(info.radiusKm) + ' 个地球大小';
         } else {
             planetInfoDetailsEl.innerHTML =
@@ -1349,6 +1454,11 @@ function animate() {
         if (item.clouds) {
             item.clouds.rotation.y += item.cloudPerSec * simDelta(delta);
         }
+
+        // 卫星公转（使用模拟时间，负周期表示逆行）
+        item.moons.forEach(function(moon) {
+            moon.pivot.rotation.y += (Math.PI * 2 / moon.periodSec) * simDelta(delta);
+        });
 
         // 土星环光照：只更新环中心（世界坐标）uniform，亮度在顶点着色器计算
         if (item.ringMaterial) {

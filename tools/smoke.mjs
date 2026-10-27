@@ -182,7 +182,62 @@ await runScenario('scale-toggle', async (page) => {
     }
 });
 
-// ---------- 6. 后台暂停/恢复 ----------
+// ---------- 6. 卫星系统 ----------
+section('卫星系统');
+await runScenario('moons', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    const state = await readState(page);
+    const byName = Object.fromEntries((state.moons || []).map((planet) => [planet.name, planet]));
+    const expected = { Mercury: 0, Venus: 0, Earth: 1, Mars: 2, Jupiter: 4, Saturn: 1, Uranus: 0, Neptune: 1 };
+    const counts = Object.entries(expected).map(([name, n]) => `${name}=${byName[name]?.moons?.length ?? '?'}/${n}`);
+    check('卫星数量分布正确（共 9 颗）', Object.entries(expected).every(([name, n]) => (byName[name]?.moons?.length ?? -1) === n), counts.join(' '));
+
+    const bandFor = (size) => Math.max(4.0, Math.min(4.6, 50 / size));
+    let orbitOk = true;
+    let periodOk = true;
+    const detail = [];
+    for (const planet of state.moons || []) {
+        const moons = planet.moons || [];
+        if (!moons.length) continue;
+        const hi = bandFor(planet.size);
+        for (let i = 0; i < moons.length; i++) {
+            const moon = moons[i];
+            const inBand = moon.orbit >= 1.95 && moon.orbit <= hi + 0.02;
+            const ordered = i === 0 || moon.orbit > moons[i - 1].orbit;
+            if (!inBand || !ordered) {
+                orbitOk = false;
+                detail.push(`${planet.name}/${moon.name}=${moon.orbit}(hi=${hi.toFixed(2)})`);
+            }
+            const abs = Math.abs(moon.period);
+            // 内快外慢：索引增大（更外层）周期应更长；相位符号只影响方向（海卫一逆行）
+            if (!(abs >= 6 && abs <= 90) || (i > 0 && !(abs > Math.abs(moons[i - 1].period)))) periodOk = false;
+        }
+    }
+    check('轨道在局部带内且严格递增', orbitOk, detail.join(' '));
+    check('周期 6~90s 且内快外慢', periodOk);
+
+    const moon = byName.Earth?.moons?.[0];
+    check('月球尺寸比例接近真实（0.267±0.02）', !!moon && Math.abs(moon.ratio - 0.267) <= 0.02, `ratio=${moon?.ratio}`);
+    const titan = byName.Saturn?.moons?.[0];
+    check('土卫六在土星环之外（>1.5R）', !!titan && titan.orbit > 1.5, `orbit=${titan?.orbit}`);
+    const triton = byName.Neptune?.moons?.[0];
+    check('海卫一为逆行（负周期）', !!triton && triton.period < 0, `period=${triton?.period}`);
+    check('卫星尺寸比例均在下限~上限内（0.10~0.30）', (state.moons || []).every((planet) => (planet.moons || []).every((m) => m.ratio >= 0.099 && m.ratio <= 0.301)));
+
+    // 比例档切换后轨道带/保序仍成立（带随母星显示半径变化）
+    await page.evaluate(() => window.SSG.scale.setMode('real'));
+    await page.waitForTimeout(3500);
+    const real = await readState(page);
+    const systems = (real.moons || []).filter((planet) => (planet.moons || []).length > 0);
+    const realOk = systems.length === 5 && systems.every((planet) => {
+        const hi = bandFor(planet.size);
+        return (planet.moons || []).every((m, i, arr) => m.orbit >= 1.95 && m.orbit <= hi + 0.02 && (i === 0 || m.orbit > arr[i - 1].orbit));
+    });
+    check('真实档下轨道带与保序仍成立', realOk, systems.map((planet) => `${planet.name}(R=${planet.size})`).join(' '));
+    await page.evaluate(() => window.SSG.scale.setMode('stylized'));
+});
+
+// ---------- 7. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
