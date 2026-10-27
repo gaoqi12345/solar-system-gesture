@@ -5,7 +5,7 @@
 //   node tools/smoke.mjs            快速档（约 60~90 秒）
 //   node tools/smoke.mjs --long     追加"后台 60 秒释放摄像头 → 自动重连"场景（约 +70 秒）
 // 环境变量：
-//   SSG_CHANNEL=chromium            使用已安装的 Chromium（CI 默认系统 Chrome）
+//   SSG_CHANNEL=chromium            使用已安装的 Chromium（默认系统 Chrome）
 import { startServer, launchBrowser, openPage, readState, setHidden } from './lib/harness.mjs';
 
 const LONG = process.argv.includes('--long');

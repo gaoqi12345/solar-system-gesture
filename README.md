@@ -100,7 +100,6 @@ solar-system-gesture/
 │   ├── check.mjs           # 全部 JS 语法检查
 │   ├── serve.mjs           # 本地静态服务器
 │   └── lib/harness.mjs     # 服务器/浏览器/状态读取共享库
-├── .github/workflows/ci.yml    # CI：语法检查 + 单元测试 + 冒烟测试
 ├── textures/               # 行星纹理贴图
 │   ├── 2k_sun.jpg
 │   ├── 2k_earth_daymap.jpg
@@ -186,7 +185,7 @@ SSG.gesture.isEnabled();
 
 ## 开发与验证
 
-项目保持零构建：直接推送即可部署。仓库内置两套自动化验证（本地与 CI 通用）：
+项目保持零构建：直接推送即可部署。仓库内置两套本地自动化验证：
 
 ### 单元测试（无需浏览器）
 
@@ -208,10 +207,9 @@ npm run shots        # 截图到 tools/output/
 npm run preview      # 重新生成 assets/preview.png（README 头图）
 ```
 
-- 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium（CI 即如此，并会 `npx playwright install chromium`）；
+- 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium；
 - 冒烟脚本自带静态服务器与**假摄像头**（`--use-fake-device-for-media-stream`），不会调用真实摄像头，也不需要 GPU；
-- 覆盖的关键行为都与实现契约绑定：暂停后公转速率 0、2× 精确翻倍、`focusByName` 收敛到"半径×5"、手势开关释放摄像头轨道、比例档尺寸/距离、后台 60 秒释放与自动重连等；
-- CI（`.github/workflows/ci.yml`）在每次 push/PR 运行语法检查、单元测试与冒烟测试。
+- 覆盖的关键行为都与实现契约绑定：暂停后公转速率 0、2× 精确翻倍、`focusByName` 收敛到"半径×5"、手势开关释放摄像头轨道、比例档尺寸/距离、卫星数量/轨道保序/周期、后台 60 秒释放与自动重连等。
 
 
 ## 行星数据

@@ -55,7 +55,7 @@ export async function startServer(root = ROOT, { port = 0 } = {}) {
     };
 }
 
-// 启动无头浏览器：默认使用系统 Chrome，CI 可用 SSG_CHANNEL=chromium
+// 启动无头浏览器：默认使用系统 Chrome，可用 SSG_CHANNEL=chromium 切换到 Chromium
 // 假摄像头 + 软件 WebGL：不会访问真实摄像头，也不需要 GPU
 export async function launchBrowser() {
     return chromium.launch({
