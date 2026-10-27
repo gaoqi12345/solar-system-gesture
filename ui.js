@@ -53,6 +53,119 @@
     var help = get('gesture-help');
     var helpToggle = get('gesture-help-toggle');
     var helpList = get('gesture-help-list');
+    var gestureHud = get('gesture-hud');
+    var gestureHudIcon = get('gesture-hud-icon');
+    var gestureHudLabel = get('gesture-hud-label');
+    var gestureHudConf = get('gesture-hud-conf');
+    var gestureHudConfFill = get('gesture-hud-conf-fill');
+    var gestureHudConfText = get('gesture-hud-conf-text');
+    var gestureStatus = get('gesture-status');
+    var planetInfo = get('planet-info');
+
+    function setGestureStatusVisibility(hidden) {
+        if (!gestureStatus || !gestureStatus.style) return;
+        var display = hidden ? 'none' : '';
+        if (gestureStatus.style.display !== display) gestureStatus.style.display = display;
+    }
+
+    function updatePlanetInfoLayer() {
+        try {
+            if (!planetInfo || !document || !document.body || !document.body.classList) return;
+            var visible = planetInfo.style.display !== 'none';
+            var hasLayer = document.body.classList.contains('has-planet-info');
+            if (visible && !hasLayer) document.body.classList.add('has-planet-info');
+            else if (!visible && hasLayer) document.body.classList.remove('has-planet-info');
+        } catch (error) {
+            // A partial DOM must not interrupt the HUD polling loop.
+        }
+    }
+
+    function updateGestureHud() {
+        try {
+            updatePlanetInfoLayer();
+            if (!gestureHud || !gestureHudIcon || !gestureHudLabel || !gestureHudConfFill) {
+                setGestureStatusVisibility(false);
+                return;
+            }
+
+            var state = null;
+            try { state = window.gestureState || null; } catch (error) { state = null; }
+            var icon = '⏳';
+            var label = '手势未就绪';
+            var dim = true;
+            var confidence = 0;
+            var actualGesture = false;
+
+            if (state && state.ready === true) {
+                var gestureApi = getGestureApi();
+                var disabled = false;
+                var running = false;
+                if (gestureApi && typeof gestureApi.isEnabled === 'function') {
+                    try {
+                        running = gestureApi.isEnabled() === true;
+                        disabled = !running;
+                    } catch (error) {
+                        disabled = false;
+                        running = false;
+                    }
+                }
+
+                if (disabled) {
+                    icon = '⏸';
+                    label = '手势已关闭';
+                } else {
+                    var hands = Number(state.hands);
+                    if (hands === 0) {
+                        icon = '🖐️';
+                        label = '未检测到手';
+                        actualGesture = running;
+                    } else if (hands === 2) {
+                        icon = '🖐️🖐️';
+                        label = '双手缩放';
+                        dim = false;
+                        actualGesture = running;
+                    } else if (hands === 1) {
+                        var type = state.gestureType;
+                        var gestureLabels = {
+                            point: ['☝️', '前进'],
+                            fist: ['✊', '后退'],
+                            open: ['🖐️', '旋转'],
+                            two: ['✌️', '查看信息'],
+                            pinch: ['👌', '选择行星']
+                        };
+                        var mapped = gestureLabels[type];
+                        icon = mapped ? mapped[0] : '❔';
+                        label = mapped ? mapped[1] : '识别中';
+                        dim = false;
+                        actualGesture = running;
+                    } else {
+                        icon = '❔';
+                        label = '识别中';
+                    }
+                }
+
+                var rawConfidence = Number(state.confidence);
+                confidence = isFinite(rawConfidence) ? Math.max(0, Math.min(1, rawConfidence)) : 0;
+            }
+
+            gestureHudIcon.textContent = icon;
+            gestureHudLabel.textContent = label;
+            gestureHudConfFill.style.width = (confidence * 100) + '%';
+            if (gestureHudConfText) {
+                gestureHudConfText.textContent = confidence > 0 ? Math.round(confidence * 100) + '%' : '--';
+            }
+            if (gestureHudConf && !gestureHudConf.getAttribute('title')) {
+                gestureHudConf.setAttribute('title', '手势置信度');
+            }
+            setGestureStatusVisibility(actualGesture);
+            if (gestureHud.classList) {
+                if (dim) gestureHud.classList.add('is-dim');
+                else gestureHud.classList.remove('is-dim');
+            }
+        } catch (error) {
+            // The HUD is supplemental; a partial DOM or integration must not break UI controls.
+        }
+    }
 
     function updateTimeState(detail) {
         if (!detail || typeof detail !== 'object') return;
@@ -220,4 +333,8 @@
 
     readInitialTimeState();
     updateGestureAvailability();
+    updateGestureHud();
+    try {
+        window.setInterval(updateGestureHud, 100);
+    } catch (error) { /* no-op */ }
 }());

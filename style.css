@@ -37,6 +37,11 @@ canvas {
     pointer-events: none;
     z-index: 100;
     backdrop-filter: blur(5px);
+    transition: opacity 0.2s ease;
+}
+
+body.has-planet-info #info {
+    opacity: 0;
 }
 
 #info h2 {
@@ -341,6 +346,79 @@ canvas {
     transform: scaleX(-1); /* 与视频镜像保持一致 */
 }
 
+/* 摄像头画面内的即时手势摘要；保持在原有状态栏上方，不增加面板高度。 */
+#gesture-hud {
+    position: absolute;
+    right: 6px;
+    bottom: 25px;
+    left: 6px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 20px;
+    padding: 3px 5px;
+    gap: 4px;
+    overflow: hidden;
+    border: 1px solid rgba(188, 211, 255, 0.14);
+    border-radius: 6px;
+    color: rgba(237, 243, 255, 0.86);
+    background: rgba(10, 16, 34, 0.72);
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(8px);
+    transition: opacity 0.2s ease;
+}
+
+#gesture-hud.is-dim {
+    opacity: 0.58;
+}
+
+#gesture-hud-icon {
+    flex: 0 0 auto;
+    min-width: 17px;
+    font-size: 14px;
+    line-height: 1;
+    text-align: center;
+}
+
+#gesture-hud-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: rgba(235, 241, 255, 0.84);
+    font-size: 11px;
+    line-height: 1;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#gesture-hud-conf {
+    flex: 0 0 38px;
+    height: 3px;
+    margin-left: auto;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(211, 224, 255, 0.26);
+}
+
+#gesture-hud-conf-fill {
+    display: block;
+    width: 0%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #7899c8, #9eb4d5);
+    transition: width 0.18s ease;
+}
+
+#gesture-hud-conf-text {
+    flex: 0 0 23px;
+    color: rgba(214, 226, 249, 0.62);
+    font-size: 10px;
+    line-height: 1;
+    text-align: right;
+    white-space: nowrap;
+}
+
 #gesture-status {
     position: absolute;
     bottom: 0;
@@ -372,6 +450,23 @@ canvas {
         right: 10px;
         bottom: 132px;
         width: 170px;
+    }
+
+    #gesture-hud {
+        right: 5px;
+        left: 5px;
+        bottom: 24px;
+        gap: 3px;
+        padding-right: 4px;
+        padding-left: 4px;
+    }
+
+    #gesture-hud-conf {
+        flex-basis: 31px;
+    }
+
+    #gesture-hud-conf-text {
+        flex-basis: 21px;
     }
 
     /* 速查卡片在移动端整体移除，不留下按钮、边框或裁剪残片。 */

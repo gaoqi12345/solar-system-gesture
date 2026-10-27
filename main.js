@@ -96,6 +96,12 @@ const PLANETS = [
 // ========== 全局变量 ==========
 let scene, camera, renderer, controls;
 let sun, planets = [], starField;
+var focusRing = null; // 当前聚焦目标的高亮环
+// 自适应画质只降不升；可通过 ?noadapt=1 关闭
+var QUALITY_LEVELS = [Math.min(window.devicePixelRatio || 1, 2), 1.5, 1];
+var qualityIdx = 0;
+var lowFpsStreak = 0;
+var adaptDisabled = new URLSearchParams(window.location.search).get('noadapt') === '1';
 var loadManager = new THREE.LoadingManager();
 loadManager.onProgress = function(url, loaded, total) {
     window.dispatchEvent(new CustomEvent('ssg-load-progress', {
@@ -108,6 +114,19 @@ loadManager.onLoad = function() {
     window.dispatchEvent(new CustomEvent('ssg-load-done', { detail: {} }));
 };
 const textureLoader = new THREE.TextureLoader(loadManager);
+
+function showContextMessage(text) {
+    var loading = document.getElementById('loading');
+    if (!loading) return;
+    loading.style.display = 'block';
+    loading.textContent = text;
+}
+
+function hideContextMessage() {
+    var loading = document.getElementById('loading');
+    if (!loading) return;
+    loading.style.display = 'none';
+}
 
 // 自由飞行控制
 let flyControls = null;
@@ -211,7 +230,15 @@ function init() {
         // 渲染器
         renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setSize(window.innerWidth, window.innerHeight);
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setPixelRatio(QUALITY_LEVELS[0]);
+        renderer.domElement.addEventListener('webglcontextlost', function(e) {
+            e.preventDefault();  // 允许浏览器恢复上下文
+            showContextMessage('图形上下文丢失，正在恢复…（长时间无响应请刷新页面）');
+        });
+        renderer.domElement.addEventListener('webglcontextrestored', function() {
+            hideContextMessage();
+            console.info('WebGL 上下文已恢复');
+        });
         document.getElementById('container').appendChild(renderer.domElement);
 
         // 控制器
@@ -255,6 +282,9 @@ function init() {
 
         // 创建星空
         createStarField();
+
+        // 创建聚焦目标高亮环
+        createFocusRing();
 
         // 事件监听
         window.addEventListener('resize', onWindowResize);
@@ -844,6 +874,22 @@ function createStarField() {
     scene.add(starField);
 }
 
+// ========== 创建聚焦目标高亮环 ==========
+function createFocusRing() {
+    var geometry = new THREE.RingGeometry(1.14, 1.21, 64);
+    var material = new THREE.MeshBasicMaterial({
+        color: 0x66ccff,
+        transparent: true,
+        opacity: 0.4,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+    });
+    focusRing = new THREE.Mesh(geometry, material);
+    focusRing.visible = false;
+    scene.add(focusRing);
+}
+
 // ========== 添加灯光 ==========
 function addLights() {
     // 太阳点光源 - 更强的光
@@ -1139,6 +1185,20 @@ function animate() {
     if (fpsTimer >= 0.5) {
         var fps = Math.round(fpsFrameCount / fpsTimer);
         if (fpsEl) fpsEl.textContent = 'FPS: ' + fps;
+        // 自适应画质只降不升；?noadapt=1 关闭，避免低帧率设备持续抖动
+        if (!adaptDisabled) {
+            if (fps < 40) lowFpsStreak++;
+            else lowFpsStreak = 0;
+            if (lowFpsStreak >= 6 && qualityIdx < 2) {
+                qualityIdx++;
+                renderer.setPixelRatio(QUALITY_LEVELS[qualityIdx]);
+                lowFpsStreak = 0;
+                console.info('自适应画质: pixelRatio -> ' + QUALITY_LEVELS[qualityIdx]);
+                window.dispatchEvent(new CustomEvent('ssg-quality-state', {
+                    detail: { pixelRatio: QUALITY_LEVELS[qualityIdx], level: qualityIdx }
+                }));
+            }
+        }
         fpsFrameCount = 0;
         fpsTimer = 0;
     }
@@ -1220,6 +1280,13 @@ function animate() {
             focusTarget = liveFocus;
 
             var focusRadius = focusRef.sun ? SUN_RADIUS : focusRef.data.size;
+            if (focusRing) {
+                focusRing.visible = true;
+                focusRing.position.copy(liveFocus);
+                focusRing.quaternion.copy(camera.quaternion);
+                focusRing.scale.setScalar(focusRadius);
+                focusRing.material.opacity = 0.34 + 0.18 * Math.sin(performance.now() * 0.004);
+            }
             var focusLen = _focusOffsetVec.copy(camera.position).sub(liveFocus).length();
             if (focusLen > 0.001) {
                 var desiredLen = focusRadius * 5;
@@ -1229,6 +1296,7 @@ function animate() {
         } else {
             focusRefPrev = null;
             focusPrevValid = false;
+            if (focusRing) focusRing.visible = false;
             if (focusTarget) {
                 controls.target.lerp(focusTarget, Math.min(1, 6 * delta));
             }

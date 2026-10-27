@@ -5,6 +5,8 @@
 ![solar-system-gesture](https://img.shields.io/badge/Three.js-black?style=flat&logo=three.js&logoColor=white)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-4285F4?style=flat&logo=google&logoColor=white)
 
+![预览](assets/preview.png)
+
 ## 功能特性
 
 - **逼真的太阳系模拟**：包含八大行星、土星环、地球大气层和云层
@@ -26,6 +28,12 @@
 - **时间控制**：暂停/继续与 0.25×～5× 倍速（控制条按钮或快捷键），作用于行星公转/自转等全部仿真运动
 - **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | R 回到太阳 | G 手势开关
 - **加载进度**：纹理加载进度条，加载完成后进入场景
+- **健壮性与省电**：
+  - 页面切到后台自动暂停手势检测；后台超过 60 秒自动**释放摄像头**（熄灭指示灯），回到前台自动恢复（不改变你的开关偏好）
+  - WebGL 上下文丢失/恢复时给出提示并自动恢复渲染
+  - 低帧率设备持续低于 40 FPS 约 3 秒后自动降低渲染分辨率（只降不升，`?noadapt=1` 关闭）
+  - 手势推理耗时偏高时自动放宽检测间隔（保住渲染帧率，位移/缩放速度不受影响）
+- **选中指示**：自动取景的太阳/行星带青色高亮环，摄像头面板内实时显示当前手势与置信度
 - **丰富的视觉效果**：
   - 太阳多层日晕和镜头光晕
   - 行星自转和公转动画
@@ -74,8 +82,10 @@ solar-system-gesture/
 ├── main.js                 # 主程序（场景、行星、动画、手势→相机映射）
 ├── gesture.js              # 手势识别模块（MediaPipe 取样 + 状态输出）
 ├── gesture-core.js         # 手势纯逻辑（滤波/判定/稳定器，可在 Node 下直接单测）
-├── ui.js                   # UI 装配（控制条/加载进度/手势开关，不含渲染逻辑）
+├── ui.js                   # UI 装配（控制条/加载进度/手势开关/HUD，不含渲染逻辑）
 ├── style.css               # 样式文件
+├── assets/
+│   └── preview.png         # README 头图 / og:image 预览图
 ├── tests/
 │   └── gesture-core.test.mjs   # 手势逻辑单元测试（node --test）
 ├── textures/               # 行星纹理贴图
@@ -122,11 +132,12 @@ solar-system-gesture/
 | `mincutoff` | 1.0 | One Euro 最小截止频率（越小越稳，越大越跟手） |
 | `beta` | 0.01 | One Euro 速度系数（越大快速移动越跟手） |
 | `hold` | 80~120 | 手势稳定门槛（毫秒，按手势不同） |
-| `interval` | 33 | 两次推理的最小间隔（毫秒） |
+| `interval` | 33 | 两次推理的最小间隔（毫秒，基线；推理慢时自动放宽到最多 100ms） |
 | `res` | 1280x720 | 摄像头分辨率（如 `640x480`） |
 | `cpu` | - | `1` 强制 CPU 推理（默认 GPU，失败自动回退 CPU） |
 | `nogesture` | - | `1` 完全禁用手势（不请求摄像头，纯键鼠浏览） |
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
+| `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 
@@ -155,6 +166,7 @@ SSG.gesture.isEnabled();
 // 'ssg-gesture-state' { enabled, reason: 'init' | 'user' | 'url' | 'error' }
 // 'ssg-load-progress' { loaded, total }
 // 'ssg-load-done'     {}
+// 'ssg-quality-state' { pixelRatio, level }   // 低帧率自适应降分辨率时派发
 ```
 
 配合 `?debug=1` 可在控制台访问 `window.__ssgDebug`（planets / camera / renderer / controls / config）观察与调参。

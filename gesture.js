@@ -72,6 +72,10 @@ let frameCallbackHandle = null;
 let animationFrameHandle = null;
 let enablePromise = null;
 let enableRequestId = 0;
+let pausedForVisibility = false;   // 页面切到后台时暂停检测（保留摄像头）
+let releasedForVisibility = false; // 后台超过阈值后已释放摄像头（隐私/省电）
+let visibilityTimer = null;
+let effectiveInterval = intervalMs; // 自适应检测间隔（ms），运行时按推理耗时调整
 let lastDetectAt = 0;
 let lastSampleAt = null;
 let consecutiveErrors = 0;
@@ -340,7 +344,7 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
     previousHands = count;
     st.debug = debugMode ? { curls, ratios, rawX, rawY } : null;
     if (debugMode) {
-        updateStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}/${st.detectMs.toFixed(1)}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
+        updateStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
     } else {
         updateStatus(statusFor(st.gestureType, count));
     }
@@ -374,28 +378,44 @@ function drawHand(lm) {
 }
 
 function scheduleDetection() {
-    if (!running || !video) return;
+    if (!running || pausedForVisibility || !video) return;
     if (typeof video.requestVideoFrameCallback === 'function') {
         frameCallbackHandle = video.requestVideoFrameCallback(() => {
             frameCallbackHandle = null;
-            if (!running) return;
+            if (!running || pausedForVisibility) return;
             detectFrame();
             scheduleDetection();
         });
     } else {
         animationFrameHandle = requestAnimationFrame(() => {
             animationFrameHandle = null;
-            if (!running) return;
+            if (!running || pausedForVisibility) return;
             detectFrame();
             scheduleDetection();
         });
     }
 }
 
+// 自适应检测间隔：推理耗时高时放宽（最多 100ms，保住渲染帧率），
+// 耗时低时逐步回到基线（?interval= 配置值）；样本间隔 dtMs 会真实输出，
+// 因此相机位移/缩放的"每秒速度"不受间隔变化影响
+let detectSampleCount = 0;
+function adaptInterval() {
+    detectSampleCount++;
+    if (detectSampleCount < 20) return; // 跳过模型预热期的耗时尖峰，避免无谓放宽
+    const detectMs = window.gestureState.detectMs;
+    if (!detectMs) return;
+    if (detectMs > 12) {
+        effectiveInterval = Math.min(100, effectiveInterval + 4);
+    } else if (detectMs < 9 && effectiveInterval > intervalMs) {
+        effectiveInterval = Math.max(intervalMs, effectiveInterval - 4);
+    }
+}
+
 function detectFrame() {
-    if (!running || !video || video.readyState < 2 || !handLandmarker) return;
+    if (!running || pausedForVisibility || !video || video.readyState < 2 || !handLandmarker) return;
     const now = performance.now();
-    if (now - lastDetectAt < intervalMs) return;
+    if (now - lastDetectAt < effectiveInterval) return;
     lastDetectAt = now;
     const started = performance.now();
     try {
@@ -403,6 +423,7 @@ function detectFrame() {
         processResults(results.landmarks || [], results.handedness || [], now, performance.now() - started);
         drawLandmarks(results.landmarks || []);
         consecutiveErrors = 0;
+        adaptInterval();
     } catch (error) {
         consecutiveErrors++;
         if (consecutiveErrors > 30) updateStatus('手势检测连续失败');
@@ -467,6 +488,8 @@ async function enableGesture(reason = 'user') {
     ensureElements();
     if (running) return true;
     if (enablePromise) return enablePromise;
+    pausedForVisibility = false;
+    releasedForVisibility = false;
     const requestId = ++enableRequestId;
     let currentPromise;
     currentPromise = (async () => {
@@ -526,14 +549,68 @@ function disableGesture(reason = 'user') {
     ++enableRequestId;
     enablePromise = null;
     running = false;
+    pausedForVisibility = false;
+    releasedForVisibility = false;
+    if (visibilityTimer !== null) {
+        clearTimeout(visibilityTimer);
+        visibilityTimer = null;
+    }
     cancelDetection();
     stopCamera();
     if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
     resetDisabledState();
     resetTracking();
+    lastSampleAt = null;
     updateStatus('手势已关闭');
     dispatchGestureState(reason);
 }
+
+// ========== 页面可见性：后台暂停检测，长时间后台释放摄像头（隐私/省电）==========
+const VISIBILITY_RELEASE_MS = 60000;
+
+function pauseForVisibility() {
+    if (!running) return;
+    pausedForVisibility = true;
+    cancelDetection();
+    // 清空手势状态，避免 main.js 用过期数据继续驱动相机
+    resetDisabledState();
+    resetTracking();
+    lastSampleAt = null;
+    if (visibilityTimer === null) {
+        visibilityTimer = setTimeout(function() {
+            visibilityTimer = null;
+            if (document.hidden && running) {
+                // 长时间后台：彻底释放摄像头轨道（熄灭指示灯），回到前台再自动恢复
+                releasedForVisibility = true;
+                running = false;
+                stopCamera();
+                dispatchGestureState('visibility');
+            }
+        }, VISIBILITY_RELEASE_MS);
+    }
+}
+
+function resumeFromVisibility() {
+    if (visibilityTimer !== null) {
+        clearTimeout(visibilityTimer);
+        visibilityTimer = null;
+    }
+    if (releasedForVisibility) {
+        releasedForVisibility = false;
+        // 自动恢复：不写 localStorage、不改变用户偏好
+        enableGesture('visibility');
+        return;
+    }
+    if (!running || !pausedForVisibility) return;
+    pausedForVisibility = false;
+    updateStatus('就绪');
+    scheduleDetection();
+}
+
+document.addEventListener('visibilitychange', function() {
+    if (document.hidden) pauseForVisibility();
+    else resumeFromVisibility();
+});
 
 window.ssgGesture = {
     enable() {
