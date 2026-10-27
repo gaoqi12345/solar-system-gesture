@@ -118,6 +118,7 @@ export function readState(page) {
             status: text('gesture-status'),
             statusVisible: visible('gesture-status'),
             hudLabel: text('gesture-hud-label'),
+            hudIcon: text('gesture-hud-icon'),
             loading: { visible: visible('loading'), text: text('loading-text'), raw: byId('loading')?.textContent?.slice(0, 80) ?? null },
             fps: text('fps'),
             time: window.SSG?.time ? window.SSG.time.getState() : null,
@@ -132,12 +133,19 @@ export function readState(page) {
                     ratio: Number(moon.ratio),
                     orbit: Number(moon.orbitRadius),
                     period: Number(moon.periodSec),
-                    meshScale: Number(moon.mesh.scale.x.toFixed(4))
+                    meshScale: Number(moon.mesh.scale.x.toFixed(4)),
+                    rotation: Number(moon.pivot.rotation.y.toFixed(4))
                 }))
             })) ?? null,
+            camJupiterDist: d ? d.camera.position.distanceTo(d.planets[4].planet.getWorldPosition(vec())) : null,
             camEarthDist: d ? d.camera.position.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetEarthDist: d ? d.controls.target.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetLen: d ? d.controls.target.length() : null,
+            planetInfo: (() => {
+                const panel = document.getElementById('planet-info');
+                if (!panel || panel.style.display === 'none') return null;
+                return document.getElementById('planet-info-name')?.textContent ?? '';
+            })(),
             ringVisible: ring ? ring.visible : null,
             els: {
                 controls: !!byId('controls'), toggle: !!byId('gesture-toggle'), pause: !!byId('time-pause'),

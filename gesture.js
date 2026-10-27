@@ -101,6 +101,27 @@ function updateStatus(text) {
     statusEl.textContent = text;
 }
 
+// 把常见摄像头/模型错误翻译成可操作的提示（便于用户自行排查）
+function describeCameraError(error) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return '需要 HTTPS 或 localhost 才能使用摄像头';
+    }
+    const name = error && error.name ? error.name : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        return '摄像头权限被拒绝（浏览器地址栏 → 站点设置中允许）';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return '未找到摄像头设备';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+        return '摄像头被其他应用占用';
+    }
+    if (name === 'OverconstrainedError') {
+        return '摄像头不支持所需分辨率';
+    }
+    return '摄像头/模型加载失败';
+}
+
 function dispatchGestureState(reason) {
     window.dispatchEvent(new CustomEvent('ssg-gesture-state', {
         detail: { enabled: running, reason }
@@ -532,7 +553,7 @@ async function enableGesture(reason = 'user') {
             }
             console.error('手势初始化失败:', error);
             stopCamera();
-            updateStatus('摄像头/模型加载失败');
+            updateStatus(describeCameraError(error));
             resetDisabledState();
             dispatchGestureState('error');
             return false;

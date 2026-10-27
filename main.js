@@ -119,6 +119,12 @@ var scaleMix = 0; // 0=示意，1=真实
 var scaleMode = 'stylized'; // 目标档位：'stylized' | 'real'
 var scaleMixApplied = 0;
 
+// 无障碍：系统开启「减少动态效果」时，相机过渡改为瞬时、关闭装饰性脉动
+var reducedMotion = false;
+try {
+    reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+} catch (e) { /* 忽略不支持的环境 */ }
+
 // 比例档位初始值：URL 优先，其次读取本地记忆
 function getInitialScaleMode() {
     var urlMode = new URLSearchParams(window.location.search).get('scale');
@@ -614,7 +620,9 @@ function createRingMaterial() {
 // ========== 创建行星 ==========
 // 按当前母星显示半径计算卫星轨道半径（单位：母星半径）
 function getMoonOrbitRadius(size, count, index) {
-    // 内边界 2.0 倍母星半径：保证卫星与行星表面有明确净空（1.6 倍在聚焦画面里显得贴边）
+    // 轨道带：2.0 ~ clamp(50/size, 4.0, 4.6) 个母星半径。
+    // 内边界 2.0 保证卫星与行星表面有明确净空；上边界至少 4.0，避免大行星下卫星挤成一团；
+    // 因此「50 单位本地气泡」只在 size ≤ 约 11 时生效，真实档木星（size≈27）卫星实际可达约 109 单位。
     var lo = 2.0;
     var hi = Math.max(lo * 2.0, Math.min(4.6, 50 / size));
     var t = count === 1 ? 0.65 : index / (count - 1);
@@ -853,6 +861,7 @@ function createPlanets() {
             moons: moonInfo.moons,
             data: data,
             stylizedSize: data.size,
+            displaySize: data.size, // 当前显示半径（比例档过渡时更新；不再改写 PLANETS 数据）
             stylizedDistance: data.distance,
             // 真实档参数只计算一次，避免动画帧中重复 Math.pow
             realSize: (function() {
@@ -1153,7 +1162,7 @@ function updateScaleMix(delta) {
     planets.forEach(function(item) {
         var size = item.stylizedSize + (item.realSize - item.stylizedSize) * scaleMix;
         var dist = item.stylizedDistance + (item.realDistance - item.stylizedDistance) * scaleMix;
-        item.data.size = size;
+        item.displaySize = size;
         item.planet.scale.setScalar(size);
         item.planet.position.x = dist;
         if (item.clouds) {
@@ -1503,21 +1512,22 @@ function animate() {
             _focusPrevLiveVec.copy(liveFocus);
             focusPrevValid = true;
 
-            controls.target.lerp(liveFocus, Math.min(1, 20 * delta));
-            focusTarget = liveFocus;
+            controls.target.lerp(liveFocus, reducedMotion ? 1 : Math.min(1, 20 * delta));
+            if (!focusTarget) focusTarget = new THREE.Vector3();
+            focusTarget.copy(liveFocus);
 
-            var focusRadius = focusRef.sun ? SUN_RADIUS : focusRef.data.size;
+            var focusRadius = focusRef.sun ? SUN_RADIUS : (focusRef.displaySize || focusRef.data.size);
             if (focusRing) {
                 focusRing.visible = true;
                 focusRing.position.copy(liveFocus);
                 focusRing.quaternion.copy(camera.quaternion);
                 focusRing.scale.setScalar(focusRadius);
-                focusRing.material.opacity = 0.34 + 0.18 * Math.sin(performance.now() * 0.004);
+                focusRing.material.opacity = reducedMotion ? 0.42 : 0.34 + 0.18 * Math.sin(performance.now() * 0.004);
             }
             var focusLen = _focusOffsetVec.copy(camera.position).sub(liveFocus).length();
             if (focusLen > 0.001) {
                 var desiredLen = focusRadius * 5;
-                var newLen = focusLen + (desiredLen - focusLen) * Math.min(1, 6 * delta);
+                var newLen = focusLen + (desiredLen - focusLen) * (reducedMotion ? 1 : Math.min(1, 6 * delta));
                 camera.position.copy(liveFocus).add(_focusOffsetVec.multiplyScalar(newLen / focusLen));
             }
         } else {
@@ -1525,7 +1535,7 @@ function animate() {
             focusPrevValid = false;
             if (focusRing) focusRing.visible = false;
             if (focusTarget) {
-                controls.target.lerp(focusTarget, Math.min(1, 6 * delta));
+                controls.target.lerp(focusTarget, reducedMotion ? 1 : Math.min(1, 6 * delta));
             }
         }
     }

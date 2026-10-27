@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    // ?debug=1 时保留 gesture.js 的调试状态栏（HUD 有内容时也不隐藏，便于调参）
+    var debugMode = new URLSearchParams(window.location.search).get('debug') === '1';
+
     // UI is intentionally independent from the renderer and gesture module.
     // The other scripts may load in a different order, so every integration is
     // discovered at the moment it is used.
@@ -158,7 +161,7 @@
             if (gestureHudConf && !gestureHudConf.getAttribute('title')) {
                 gestureHudConf.setAttribute('title', '手势置信度');
             }
-            setGestureStatusVisibility(actualGesture);
+            setGestureStatusVisibility(actualGesture && !debugMode);
             if (gestureHud.classList) {
                 if (dim) gestureHud.classList.add('is-dim');
                 else gestureHud.classList.remove('is-dim');

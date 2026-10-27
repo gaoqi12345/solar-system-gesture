@@ -74,6 +74,7 @@ await runScenario('load', async (page) => {
     check('控制条/开关/暂停/速度/进度条元素齐全', state.els.controls && state.els.toggle && state.els.pause && state.els.speed && state.els.bar);
     check('速度档位 5 档', state.els.speeds.join(',') === '0.25,0.5,1,2,5', state.els.speeds.join(','));
     check('手势 HUD 元素存在', state.els.hud === true);
+    check('debug 模式保留调试状态栏（HUD 有内容时不隐藏）', state.statusVisible === true, `visible=${state.statusVisible}`);
 });
 
 // ---------- 2. 时间控制 ----------
@@ -237,7 +238,152 @@ await runScenario('moons', async (page) => {
     await page.evaluate(() => window.SSG.scale.setMode('stylized'));
 });
 
-// ---------- 7. 后台暂停/恢复 ----------
+// ---------- 7. 卫星公转（角度随时间推进、内快外慢、海卫一逆行） ----------
+section('卫星公转');
+await runScenario('moonMotion', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    const before = await readState(page);
+    await page.waitForTimeout(3000);
+    const after = await readState(page);
+    const jupiterMoons = (state) => (state.moons || []).find((planet) => planet.name === 'Jupiter')?.moons || [];
+    const b = jupiterMoons(before);
+    const a = jupiterMoons(after);
+    const deltas = a.map((moon, index) => moon.rotation - b[index].rotation);
+    check('木星系 4 颗卫星均在公转', deltas.length === 4 && deltas.every((d) => d > 0.005), deltas.map((d) => d.toFixed(3)).join('/'));
+    check('内圈角速度 > 外圈', deltas.every((d, i) => i === 0 || d < deltas[i - 1]), deltas.map((d) => d.toFixed(3)).join('/'));
+    const tritonBefore = (before.moons || []).find((planet) => planet.name === 'Neptune')?.moons?.[0];
+    const tritonAfter = (after.moons || []).find((planet) => planet.name === 'Neptune')?.moons?.[0];
+    check('海卫一逆行（角度减小）', tritonBefore && tritonAfter && tritonAfter.rotation < tritonBefore.rotation,
+        `${tritonBefore?.rotation} → ${tritonAfter?.rotation}`);
+});
+
+// ---------- 8. 手势 HUD 映射（用测试替身驱动 ui.js 的映射逻辑） ----------
+section('手势 HUD 映射');
+await runScenario('hudMapping', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    // 先确认非 debug 页面在 HUD 活跃时会隐藏状态栏
+    const hideCheck = await (async () => {
+        const other = await browser.newContext({ permissions: ['camera'], viewport: { width: 1280, height: 720 } });
+        const otherPage = await other.newPage();
+        await otherPage.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
+        await otherPage.waitForTimeout(9000);
+        const visible = await otherPage.evaluate(() => {
+            const element = document.getElementById('gesture-status');
+            return element ? getComputedStyle(element).display !== 'none' : null;
+        });
+        await other.close();
+        return visible;
+    })();
+    check('非 debug 下 HUD 活跃时隐藏状态栏', hideCheck === false);
+
+    // 关闭真实检测循环，避免它覆盖测试数据；然后用测试替身让 HUD 认为手势在运行
+    await page.evaluate(() => {
+        if (window.ssgGesture && window.ssgGesture.isEnabled()) window.ssgGesture.disable();
+    });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+        window.ssgGesture.isEnabled = () => true;
+        const g = window.gestureState;
+        g.ready = true;
+    });
+    const cases = [
+        { hands: 1, type: 'point', label: '前进' },
+        { hands: 1, type: 'fist', label: '后退' },
+        { hands: 1, type: 'open', label: '旋转' },
+        { hands: 1, type: 'two', label: '查看信息' },
+        { hands: 1, type: 'pinch', label: '选择行星' },
+        { hands: 1, type: 'unknown', label: '识别中' },
+        { hands: 2, type: 'unknown', label: '双手缩放' },
+        { hands: 0, type: 'unknown', label: '未检测到手' }
+    ];
+    const bad = [];
+    for (const item of cases) {
+        await page.evaluate((payload) => {
+            const g = window.gestureState;
+            g.ready = true;
+            g.enabled = payload.hands > 0;
+            g.hands = payload.hands;
+            g.gestureType = payload.type;
+        }, item);
+        await page.waitForTimeout(250);
+        const label = await page.evaluate(() => document.getElementById('gesture-hud-label')?.textContent ?? '');
+        if (!label.includes(item.label)) bad.push(`${item.type}/${item.hands}→${label}`);
+    }
+    check('8 种状态映射正确', bad.length === 0, bad.join(' '));
+});
+
+// ---------- 9. 捏合选择（main.js 沿触发路径，用假 gestureState 驱动） ----------
+section('捏合选择');
+await runScenario('pinchSelect', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    // 先聚焦地球（确定性目标），再手动隐藏信息面板，验证捏合能重新选中它
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(3500);
+    await page.evaluate(() => { document.getElementById('planet-info').style.display = 'none'; });
+    const before = await readState(page);
+    check('初始未显示信息面板', before.planetInfo === null, String(before.planetInfo));
+    await page.evaluate(() => {
+        const g = window.gestureState;
+        g.ready = true;
+        g.enabled = true;
+        g.hands = 1;
+        g.gestureType = 'pinch';
+        g.pinch = true;
+        g.confidence = 0.9;
+        g.dtMs = 33;
+        g.seq = g.seq + 1;
+    });
+    await page.waitForTimeout(1200);
+    const after = await readState(page);
+    check('捏合沿触发选中前方目标（地球）并显示信息', after.planetInfo === '地球', String(after.planetInfo));
+    await page.evaluate(() => { window.gestureState.enabled = false; });
+    await page.waitForTimeout(300);
+}, '/?nogesture=1&debug=1');
+
+// ---------- 10. 快捷键 [ ] R G ----------
+section('快捷键');
+await runScenario('shortcuts', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press(']');
+    await page.waitForTimeout(250);
+    const speed2 = (await readState(page)).time?.speed;
+    await page.keyboard.press(']');
+    await page.waitForTimeout(250);
+    const speed5 = (await readState(page)).time?.speed;
+    await page.keyboard.press('[');
+    await page.waitForTimeout(250);
+    const speedBack = (await readState(page)).time?.speed;
+    check('] 加速到 2×/5×、[ 回落到 2×', speed2 === 2 && speed5 === 5 && speedBack === 2, `${speed2}/${speed5}/${speedBack}`);
+
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(1200);
+    await page.keyboard.press('r');
+    await page.waitForTimeout(2500);
+    const targetLen = (await readState(page)).targetLen;
+    check('R 回到太阳（注视点归零）', within(targetLen, 0, 2), `len=${targetLen}`);
+
+    await page.keyboard.press('g');
+    const enabled = await waitFor(page, (s) => s.ssgGesture?.enabled === true, { timeout: 25000 });
+    await page.keyboard.press('g');
+    await page.waitForTimeout(800);
+    const disabled = await readState(page);
+    check('G 切换手势开关', enabled?.ssgGesture?.enabled === true && disabled.ssgGesture?.enabled === false);
+    check('键盘启用不写入偏好（?nogesture=1）', disabled.localStorage?.gesture === null, String(disabled.localStorage?.gesture));
+}, '/?nogesture=1&debug=1');
+
+// ---------- 11. 真实档 × 聚焦（期望距离随显示半径变化） ----------
+section('真实档聚焦');
+await runScenario('scaleFocus', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => window.SSG.camera.focusByName('Jupiter'));
+    await page.waitForTimeout(5000);
+    const state = await readState(page);
+    check('真实档聚焦木星距离 ≈ 27.3×5', approx(state.camJupiterDist, 136.5, 14), `dist=${state.camJupiterDist?.toFixed(1)}`);
+}, '/?scale=real&debug=1');
+
+// ---------- 12. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
