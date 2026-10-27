@@ -25,6 +25,9 @@ npm-debug.log*
 # Optional npm dependencies
 package-lock.json
 
+# Test / tooling output
+tools/output/
+
 # Build output
 dist/
 build/

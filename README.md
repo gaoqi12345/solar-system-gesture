@@ -62,13 +62,16 @@ cd solar-system-gesture
 
 # 启动本地服务器（任选一种方式）
 
-# 方式一：Python
+# 方式一：Node（仓库自带，无需安装依赖）
+npm run serve
+
+# 方式二：Python
 python -m http.server 8000
 
-# 方式二：Node.js
+# 方式三：Node.js 通用工具
 npx serve .
 
-# 方式三：VS Code Live Server 插件
+# 方式四：VS Code Live Server 插件
 # 右键 index.html → Open with Live Server
 ```
 
@@ -88,6 +91,14 @@ solar-system-gesture/
 │   └── preview.png         # README 头图 / og:image 预览图
 ├── tests/
 │   └── gesture-core.test.mjs   # 手势逻辑单元测试（node --test）
+├── tools/                  # 开发与验证工具（零构建友好，Node 脚本）
+│   ├── smoke.mjs           # 浏览器冒烟测试（假摄像头 + 断言）
+│   ├── shots.mjs           # 截图（桌面/移动端/加载中）
+│   ├── preview.mjs         # 重新生成 assets/preview.png
+│   ├── check.mjs           # 全部 JS 语法检查
+│   ├── serve.mjs           # 本地静态服务器
+│   └── lib/harness.mjs     # 服务器/浏览器/状态读取共享库
+├── .github/workflows/ci.yml    # CI：语法检查 + 单元测试 + 冒烟测试
 ├── textures/               # 行星纹理贴图
 │   ├── 2k_sun.jpg
 │   ├── 2k_earth_daymap.jpg
@@ -171,13 +182,34 @@ SSG.gesture.isEnabled();
 
 配合 `?debug=1` 可在控制台访问 `window.__ssgDebug`（planets / camera / renderer / controls / config）观察与调参。
 
-## 测试
+## 开发与验证
 
-手势判定/滤波/稳定器为纯逻辑模块，可脱离浏览器直接单测：
+项目保持零构建：直接推送即可部署。仓库内置两套自动化验证（本地与 CI 通用）：
+
+### 单元测试（无需浏览器）
+
+手势判定/滤波/稳定器为纯逻辑模块：
 
 ```bash
-node --test "tests/*.test.mjs"
+npm test        # 等价于 node --test "tests/*.test.mjs"
 ```
+
+### 浏览器冒烟测试（可选，需本机 Chrome）
+
+```bash
+npm install          # 安装唯一开发依赖 playwright（不会下载浏览器）
+npm run smoke        # 快速档：加载/时间控制/自动取景/手势开关/比例档/后台暂停/上下文恢复
+npm run smoke:long   # 追加"后台 60 秒释放摄像头 → 自动重连"（约多 70 秒）
+npm run check        # 全部 JS 语法检查
+npm run serve        # 本地静态服务器（默认 8000 端口）
+npm run shots        # 截图到 tools/output/
+npm run preview      # 重新生成 assets/preview.png（README 头图）
+```
+
+- 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium（CI 即如此，并会 `npx playwright install chromium`）；
+- 冒烟脚本自带静态服务器与**假摄像头**（`--use-fake-device-for-media-stream`），不会调用真实摄像头，也不需要 GPU；
+- 覆盖的关键行为都与实现契约绑定：暂停后公转速率 0、2× 精确翻倍、`focusByName` 收敛到"半径×5"、手势开关释放摄像头轨道、比例档尺寸/距离、后台 60 秒释放与自动重连等；
+- CI（`.github/workflows/ci.yml`）在每次 push/PR 运行语法检查、单元测试与冒烟测试。
 
 
 ## 行星数据

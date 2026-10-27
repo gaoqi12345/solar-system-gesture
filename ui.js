@@ -45,6 +45,7 @@
 
     var pauseButton = get('time-pause');
     var speedGroup = get('time-speed');
+    var scaleGroup = get('scale-toggle');
     var gestureButton = get('gesture-toggle');
     var controls = get('controls');
     var loading = get('loading');
@@ -195,8 +196,42 @@
         try { updateTimeState(time.getState()); } catch (error) { /* no-op */ }
     }
 
+    function getScaleApi() {
+        try {
+            var ssg = window.SSG;
+            return ssg && ssg.scale ? ssg.scale : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function updateScaleState(detail) {
+        if (!detail || typeof detail !== 'object' || !scaleGroup) return;
+        var mode = detail.mode;
+        if (mode !== 'stylized' && mode !== 'real') return;
+
+        var scaleButtons = scaleGroup.querySelectorAll ? scaleGroup.querySelectorAll('button[data-scale]') : [];
+        for (var i = 0; i < scaleButtons.length; i++) {
+            var scaleButton = scaleButtons[i];
+            var active = scaleButton.getAttribute('data-scale') === mode;
+            if (active) scaleButton.classList.add('is-active');
+            else scaleButton.classList.remove('is-active');
+            scaleButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+    }
+
+    function readInitialScaleState() {
+        var scale = getScaleApi();
+        if (!scale || typeof scale.getMode !== 'function') return;
+        try { updateScaleState({ mode: scale.getMode() }); } catch (error) { /* no-op */ }
+    }
+
     on(window, 'ssg-time-state', function (event) {
         updateTimeState(event && event.detail);
+    });
+
+    on(window, 'ssg-scale-state', function (event) {
+        updateScaleState(event && event.detail);
     });
 
     on(pauseButton, 'click', function (event) {
@@ -230,6 +265,22 @@
                 var speed = Number(button.getAttribute('data-speed'));
                 if (!isFinite(speed)) return;
                 try { time.setSpeed(speed); } catch (error) { /* no-op */ }
+            });
+        }
+    }
+
+    if (scaleGroup && typeof scaleGroup.querySelectorAll === 'function') {
+        var scaleButtons = scaleGroup.querySelectorAll('button[data-scale]');
+        for (var scaleIndex = 0; scaleIndex < scaleButtons.length; scaleIndex++) {
+            on(scaleButtons[scaleIndex], 'click', function (event) {
+                var button = event && event.currentTarget ? event.currentTarget : null;
+                blurButton(button);
+                if (!button) return;
+                var mode = button.getAttribute('data-scale');
+                if (mode !== 'stylized' && mode !== 'real') return;
+                var scale = getScaleApi();
+                if (!scale || typeof scale.setMode !== 'function') return;
+                try { scale.setMode(mode); } catch (error) { /* no-op */ }
             });
         }
     }
@@ -332,6 +383,7 @@
     });
 
     readInitialTimeState();
+    readInitialScaleState();
     updateGestureAvailability();
     updateGestureHud();
     try {

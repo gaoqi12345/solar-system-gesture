@@ -1,0 +1,22 @@
+{
+  "name": "solar-system-gesture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Three.js + MediaPipe 交互式太阳系（手势 + 键鼠控制，零构建部署）",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "serve": "node tools/serve.mjs",
+    "check": "node tools/check.mjs",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "smoke": "node tools/smoke.mjs",
+    "smoke:long": "node tools/smoke.mjs --long",
+    "shots": "node tools/shots.mjs",
+    "preview": "node tools/preview.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  }
+}

@@ -27,6 +27,7 @@
         <p>浏览模式：左键旋转 | 滚轮前进/后退 | 右键平移 | 点击行星聚焦 | 双击回到太阳</p>
         <p>按 <b>F</b> 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转</p>
         <p>手势控制：<b>食指</b>前进 | <b>握拳</b>后退 | <b>张开</b>旋转 | <b>比V</b>行星信息 | <b>双手</b>缩放</p>
+        <p class="scale-hint">比例：<b>示意</b> / <b>真实</b>（控制条切换）</p>
         <p class="shortcut-hint">空格 暂停/继续 | [ ] 减速/加速 | R 回到太阳 | G 手势开关</p>
         <div id="fps">FPS: --</div>
     </div>
@@ -41,6 +42,11 @@
             <button type="button" data-speed="1">1×</button>
             <button type="button" data-speed="2">2×</button>
             <button type="button" data-speed="5">5×</button>
+        </div>
+        <div id="scale-toggle" class="scale-group" role="group" aria-label="行星比例">
+            <span class="control-caption">比例</span>
+            <button type="button" data-scale="stylized" class="is-active" aria-pressed="true">示意</button>
+            <button type="button" data-scale="real" aria-pressed="false">真实</button>
         </div>
         <button id="gesture-toggle" type="button" aria-pressed="false">启用手势</button>
     </div>

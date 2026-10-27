@@ -96,6 +96,25 @@ const PLANETS = [
 // ========== 全局变量 ==========
 let scene, camera, renderer, controls;
 let sun, planets = [], starField;
+var orbitRefs = []; // 按 PLANETS 下标保存轨道引用，便于比例档位切换
+var scaleMix = 0; // 0=示意，1=真实
+var scaleMode = 'stylized'; // 目标档位：'stylized' | 'real'
+var scaleMixApplied = 0;
+
+// 比例档位初始值：URL 优先，其次读取本地记忆
+function getInitialScaleMode() {
+    var urlMode = new URLSearchParams(window.location.search).get('scale');
+    if (urlMode === 'real' || urlMode === 'stylized') {
+        try { localStorage.setItem('ssg-scale', urlMode); } catch (e) { /* 忽略存储异常 */ }
+        return urlMode;
+    }
+    try {
+        var savedMode = localStorage.getItem('ssg-scale');
+        if (savedMode === 'real') return 'real';
+    } catch (e) { /* 忽略存储异常 */ }
+    return 'stylized';
+}
+scaleMode = getInitialScaleMode();
 var focusRing = null; // 当前聚焦目标的高亮环
 // 自适应画质只降不升；可通过 ?noadapt=1 关闭
 var QUALITY_LEVELS = [Math.min(window.devicePixelRatio || 1, 2), 1.5, 1];
@@ -297,6 +316,8 @@ function init() {
             if (loading) loading.style.display = 'none';
         }, 10000);
         dispatchTimeState();
+        // 初始化完成后通知 UI 当前目标档位
+        dispatchScaleState();
 
         // 开始动画
         animate();
@@ -728,14 +749,27 @@ function createPlanets() {
         pivot.add(label);
 
         planets.push({
+            index: planets.length,
             pivot: pivot,
             planet: planet,
             clouds: cloudsMesh,
+            atmosphere: atmosphereMesh,
             ringMaterial: ringMaterial,
             ringInner: innerRing || null,
             ringOuter: outerRing || null,
             label: label,
             data: data,
+            stylizedSize: data.size,
+            stylizedDistance: data.distance,
+            // 真实档参数只计算一次，避免动画帧中重复 Math.pow
+            realSize: (function() {
+                var real = PLANET_REAL_DATA[data.name];
+                return real ? clampNum(10 * Math.pow(real.radiusKm / 6371, 0.42), 4, 70) : data.size;
+            })(),
+            realDistance: (function() {
+                var real = PLANET_REAL_DATA[data.name];
+                return real ? 70 * Math.pow(real.distAU, 0.5) : data.distance;
+            })(),
             // 每秒速率（按 60fps 标定，animate 中乘 delta 使用，保证与帧率无关）
             orbitRadPerSec: (2 * Math.PI) / (data.period * TIME_SCALE) * 60,
             spinPerSec: data.rotationSpeed * 60,
@@ -786,7 +820,7 @@ function createLabel(name) {
 
 // ========== 创建轨道线 ==========
 function createOrbits() {
-    PLANETS.forEach(function(data) {
+    PLANETS.forEach(function(data, planetIndex) {
         var points = [];
         var segments = 128;
 
@@ -817,6 +851,12 @@ function createOrbits() {
         }));
         scene.add(orbitLine);
 
+        orbitRefs[planetIndex] = {
+            base: orbitBase,
+            line: orbitLine,
+            dot: null
+        };
+
         // 流动亮点（小发光粒子沿轨道匀速移动）
         var dotGeo = new THREE.SphereGeometry(0.35, 8, 8);
         var dotMat = new THREE.MeshBasicMaterial({
@@ -833,12 +873,14 @@ function createOrbits() {
         );
         scene.add(dot);
 
-        orbitDots.push({
+        orbitRefs[planetIndex].dot = dot;
+
+        orbitDots[planetIndex] = {
             mesh: dot,
             distance: data.distance,
             angle: dotAngle,
             speed: 0.08 + Math.random() * 0.06 // 每行星不同速度
-        });
+        };
     });
 }
 
@@ -973,6 +1015,78 @@ var PLANET_REAL_DATA = {
     Uranus:  { distAU: 19.19, periodY: 84.01, radiusKm: 25362,  massKg: '8.68×10²⁵',  moons: 28, type: '冰巨行星' },
     Neptune: { distAU: 30.07, periodY: 164.8, radiusKm: 24622,  massKg: '1.02×10²⁶',  moons: 16, type: '冰巨行星' }
 };
+
+function dispatchScaleState() {
+    window.dispatchEvent(new CustomEvent('ssg-scale-state', {
+        detail: { mode: scaleMode }
+    }));
+}
+
+function setScaleMode(mode) {
+    if (mode !== 'stylized' && mode !== 'real') return;
+    scaleMode = mode;
+    try { localStorage.setItem('ssg-scale', mode); } catch (e) { /* 忽略存储异常 */ }
+    adjustCameraForScale(mode);
+    dispatchScaleState();
+}
+
+// 档位切换时按"最外轨道"比例同步相机距离，保持大致相同的取景范围
+// （示意档 320 → 真实档约 384，比例 1.2；手势模式下同步调整手势目标位置）
+function adjustCameraForScale(mode) {
+    if (!camera || !controls || planets.length === 0) return;
+    var outerStylized = 0;
+    var outerReal = 0;
+    planets.forEach(function(item) {
+        if (item.stylizedDistance > outerStylized) outerStylized = item.stylizedDistance;
+        if (item.realDistance > outerReal) outerReal = item.realDistance;
+    });
+    if (outerStylized <= 0 || outerReal <= 0) return;
+    var ratio = mode === 'real' ? outerReal / outerStylized : outerStylized / outerReal;
+    camera.position.sub(controls.target).multiplyScalar(ratio).add(controls.target);
+    if (gestureWasActive) {
+        gestureTargetPos.sub(gestureTargetLook).multiplyScalar(ratio).add(gestureTargetLook);
+    }
+}
+
+// 应用行星、轨道的平滑比例过渡；到达目标后不再逐帧写入
+function updateScaleMix(delta) {
+    var target = scaleMode === 'real' ? 1 : 0;
+    if (scaleMix !== target) {
+        scaleMix += (target - scaleMix) * Math.min(1, 3 * delta);
+        if (Math.abs(scaleMix - target) < 0.0001) scaleMix = target;
+    }
+    if (scaleMix === scaleMixApplied) return;
+
+    planets.forEach(function(item) {
+        var size = item.stylizedSize + (item.realSize - item.stylizedSize) * scaleMix;
+        var dist = item.stylizedDistance + (item.realDistance - item.stylizedDistance) * scaleMix;
+        item.data.size = size;
+        item.planet.scale.setScalar(size);
+        item.planet.position.x = dist;
+        if (item.clouds) {
+            item.clouds.scale.setScalar(size);
+            item.clouds.position.x = dist;
+        }
+        if (item.atmosphere) {
+            item.atmosphere.scale.setScalar(size);
+            item.atmosphere.position.x = dist;
+        }
+        item.label.position.set(dist, size + 3, 0);
+
+        var orbit = orbitRefs[item.index];
+        if (orbit) {
+            var orbitScale = dist / PLANETS[item.index].distance;
+            orbit.base.scale.setScalar(orbitScale);
+            orbit.line.scale.setScalar(orbitScale);
+            var dotInfo = orbitDots[item.index];
+            if (dotInfo) {
+                dotInfo.distance = dist;
+                dotInfo.mesh.position.set(Math.cos(dotInfo.angle) * dist, 0, Math.sin(dotInfo.angle) * dist);
+            }
+        }
+    });
+    scaleMixApplied = scaleMix;
+}
 
 // 太阳数据（简介 + 关键参数）
 var SUN_DATA = {
@@ -1178,6 +1292,9 @@ function animate() {
     var delta = Math.min((now - prevTime) / 1000, 0.1); // 限制 delta 防止 tab 切换后跳变
     prevTime = now;
     var time = now * 0.001;
+
+    // 行星比例平滑过渡（太阳及其光晕完全不参与）
+    updateScaleMix(delta);
 
     // FPS 统计（每 0.5 秒更新一次显示）
     fpsFrameCount++;
@@ -1539,6 +1656,16 @@ window.SSG = {
             if (!gesture) return false;
             if (typeof gesture.isEnabled === 'function') return !!gesture.isEnabled();
             return !!(window.gestureState && window.gestureState.enabled);
+        }
+    },
+    scale: {
+        setMode: setScaleMode,
+        getMode: function() {
+            return scaleMode;
+        },
+        toggle: function() {
+            setScaleMode(scaleMode === 'real' ? 'stylized' : 'real');
+            return scaleMode;
         }
     }
 };

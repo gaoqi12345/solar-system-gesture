@@ -185,6 +185,20 @@ body.has-planet-info #info {
     gap: 4px;
 }
 
+.scale-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* 比例是辅助视图选项，保持比速度档位更安静的选中反馈。 */
+#scale-toggle button.is-active {
+    border-color: rgba(142, 207, 211, 0.58);
+    color: #c2e7e4;
+    background: rgba(75, 161, 164, 0.16);
+    box-shadow: 0 0 11px rgba(75, 161, 164, 0.1);
+}
+
 .control-caption {
     margin: 0 2px 0 3px;
     color: rgba(197, 211, 241, 0.6);
@@ -274,6 +288,10 @@ body.has-planet-info #info {
         gap: 2px;
     }
 
+    .scale-group {
+        gap: 2px;
+    }
+
     .control-caption {
         display: none;
     }
@@ -304,14 +322,36 @@ body.has-planet-info #info {
 
     #time-speed {
         order: 3;
-        flex: 1 1 100%;
+        flex: 1 1 auto;
         justify-content: center;
+    }
+
+    #scale-toggle {
+        order: 3;
+        flex: 0 0 auto;
     }
 
     #controls #time-speed button {
         flex: 1;
         padding-left: 4px;
         padding-right: 4px;
+    }
+
+    #controls #scale-toggle button {
+        padding-left: 7px;
+        padding-right: 7px;
+    }
+}
+
+/* 窄平板/小窗口先让比例控件独立落到第二行，避免四组控件互相挤压。 */
+@media (min-width: 461px) and (max-width: 560px) {
+    #controls {
+        flex-wrap: wrap;
+        width: calc(100vw - 40px);
+    }
+
+    #scale-toggle {
+        order: 3;
     }
 }
 

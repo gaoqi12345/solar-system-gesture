@@ -1,0 +1,153 @@
+// 冒烟测试共享工具：静态服务器 + 无头浏览器 + 日志采集 + 页面状态读取
+// 依赖：playwright（npm install 安装的唯一开发依赖；优先使用 playwright-core，二者兼容）
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+async function loadChromium() {
+    try {
+        return (await import('playwright-core')).chromium;
+    } catch {
+        return (await import('playwright')).chromium;
+    }
+}
+export const chromium = await loadChromium();
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript',
+    '.mjs': 'text/javascript',
+    '.css': 'text/css',
+    '.jpg': 'image/jpeg',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.wasm': 'application/wasm',
+    '.task': 'application/octet-stream',
+    '.json': 'application/json'
+};
+
+// 启动一个只读静态服务器（默认随机端口），用于本地冒烟测试与开发预览
+export async function startServer(root = ROOT, { port = 0 } = {}) {
+    const server = http.createServer((req, res) => {
+        const pathname = new URL(req.url, 'http://localhost').pathname;
+        const target = pathname === '/'
+            ? path.join(root, 'index.html')
+            : path.join(root, decodeURIComponent(pathname));
+        fs.readFile(target, (err, data) => {
+            if (err) {
+                res.writeHead(404);
+                res.end('404');
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream' });
+            res.end(data);
+        });
+    });
+    await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+    const { port: actualPort } = server.address();
+    return {
+        url: `http://127.0.0.1:${actualPort}`,
+        port: actualPort,
+        close: () => new Promise((resolve) => server.close(resolve))
+    };
+}
+
+// 启动无头浏览器：默认使用系统 Chrome，CI 可用 SSG_CHANNEL=chromium
+// 假摄像头 + 软件 WebGL：不会访问真实摄像头，也不需要 GPU
+export async function launchBrowser() {
+    return chromium.launch({
+        channel: process.env.SSG_CHANNEL || 'chrome',
+        headless: true,
+        args: [
+            '--use-fake-device-for-media-stream',
+            '--use-fake-ui-for-media-stream',
+            '--autoplay-policy=no-user-gesture-required',
+            '--enable-unsafe-swiftshader'
+        ]
+    });
+}
+
+// 打开页面并采集控制台错误 / 页面异常 / 请求失败；同时把关键事件收集到 window.__ssgEvents
+export async function openPage(browser, { viewport = { width: 1280, height: 720 } } = {}) {
+    const context = await browser.newContext({ permissions: ['camera'], viewport });
+    await context.addInitScript(() => {
+        window.__ssgEvents = [];
+        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state'];
+        for (const name of names) {
+            window.addEventListener(name, (event) => window.__ssgEvents.push({ type: name, detail: event.detail }));
+        }
+    });
+    const page = await context.newPage();
+    const logs = { consoleErrors: [], pageErrors: [], failed: [], warnings: [] };
+    page.on('console', (message) => {
+        if (message.type() === 'error') logs.consoleErrors.push(message.text());
+        else if (message.type() === 'warning') logs.warnings.push(message.text());
+    });
+    page.on('pageerror', (error) => logs.pageErrors.push(String(error)));
+    page.on('requestfailed', (request) => logs.failed.push(`${request.url()} :: ${request.failure()?.errorText}`));
+    return { context, page, logs };
+}
+
+// 读取页面关键状态（与 app 的 window.SSG / gestureState / __ssgDebug 契约一致）
+export function readState(page) {
+    return page.evaluate(() => {
+        const g = window.gestureState;
+        const d = window.__ssgDebug;
+        const byId = (id) => document.getElementById(id);
+        const text = (id) => byId(id)?.textContent ?? null;
+        const visible = (id) => {
+            const element = byId(id);
+            if (!element) return null;
+            const style = getComputedStyle(element);
+            return style.display !== 'none' && style.visibility !== 'hidden';
+        };
+        const vec = () => new THREE.Vector3();
+        const ring = d ? d.scene.children.find((o) => o.geometry && o.geometry.type === 'RingGeometry'
+            && o.material && o.material.color && o.material.color.getHex() === 0x66ccff) : null;
+        const jupiter = d?.planets?.[4];
+        return {
+            gesture: g ? {
+                ready: g.ready, enabled: g.enabled, hands: g.hands, gestureType: g.gestureType,
+                seq: g.seq, detectMs: Number(g.detectMs) || 0, confidence: Number(g.confidence) || 0
+            } : null,
+            ssgGesture: window.ssgGesture ? { enabled: window.ssgGesture.isEnabled(), ready: window.ssgGesture.isReady() } : null,
+            videoStreaming: !!byId('gesture-video')?.srcObject,
+            status: text('gesture-status'),
+            statusVisible: visible('gesture-status'),
+            hudLabel: text('gesture-hud-label'),
+            loading: { visible: visible('loading'), text: text('loading-text'), raw: byId('loading')?.textContent?.slice(0, 80) ?? null },
+            fps: text('fps'),
+            time: window.SSG?.time ? window.SSG.time.getState() : null,
+            scale: window.SSG?.scale ? window.SSG.scale.getMode() : null,
+            earthAngle: d?.planets?.[2]?.pivot?.rotation.y ?? null,
+            jupiter: jupiter ? { size: Number(jupiter.planet.scale.x.toFixed(2)), x: Number(jupiter.planet.position.x.toFixed(2)) } : null,
+            camEarthDist: d ? d.camera.position.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
+            targetEarthDist: d ? d.controls.target.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
+            targetLen: d ? d.controls.target.length() : null,
+            ringVisible: ring ? ring.visible : null,
+            els: {
+                controls: !!byId('controls'), toggle: !!byId('gesture-toggle'), pause: !!byId('time-pause'),
+                speed: !!byId('time-speed'), bar: !!byId('loading-bar'), hud: !!byId('gesture-hud'),
+                scaleToggle: !!byId('scale-toggle'),
+                speeds: Array.from(document.querySelectorAll('[data-speed]')).map((b) => b.dataset.speed),
+                scales: Array.from(document.querySelectorAll('[data-scale]')).map((b) => b.dataset.scale)
+            },
+            localStorage: (() => {
+                try { return { gesture: localStorage.getItem('ssg-gesture'), scale: localStorage.getItem('ssg-scale') }; }
+                catch { return null; }
+            })(),
+            events: (window.__ssgEvents || []).slice(-80)
+        };
+    });
+}
+
+// 模拟页面可见性切换（无头环境下用属性覆盖 + 事件派发即可驱动应用的 visibilitychange 逻辑）
+export function setHidden(page, hidden) {
+    return page.evaluate((value) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+        document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+}
