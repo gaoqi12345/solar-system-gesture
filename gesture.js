@@ -1,46 +1,64 @@
-// ========== 手势识别模块（ES Module） ==========
-// MediaPipe 推理直接在主线程运行：
-// - worker 中 GPU delegate 无法创建 WebGL2 上下文（无 document），且 vision_wasm_internal.js
-//   在 module worker 中加载受限（importScripts/document 均不可用）
-// - 主线程有 document，WASM 通过 <script> 动态加载，GPU delegate 正常
-// 检测结果写入 window.gestureState，供 main.js 读取应用
-import { HandLandmarker, FilesetResolver } from "./vendor/mediapipe/package/vision_bundle.mjs";
+// 手势识别模块：MediaPipe 只负责取样，手势状态由纯逻辑模块处理。
+import { HandLandmarker, FilesetResolver } from './vendor/mediapipe/package/vision_bundle.mjs';
+import * as Core from './gesture-core.js';
 
-const WASM_URL = "./vendor/mediapipe/package/wasm";
-const MODEL_URL = "./vendor/mediapipe/hand_landmarker.task";
+const WASM_URL = './vendor/mediapipe/package/wasm';
+const MODEL_URL = './vendor/mediapipe/hand_landmarker.task';
+const params = new URLSearchParams(location.search);
+const enabledByUrl = params.get('nogesture') !== '1';
+const forceCpu = params.get('cpu') === '1';
+const debugMode = params.get('debug') === '1';
+const intervalMs = positiveNumber(params.get('interval'), 33);
+const minCutOff = positiveNumber(params.get('mincutoff'), 1.0);
+const beta = nonNegativeNumber(params.get('beta'), 0.01);
+const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.8);
+const resolution = parseResolution(params.get('res') || '1280x720');
 
-// HandLandmarker 21 关键点索引
-const IDX = {
-    WRIST: 0,
-    THUMB_TIP: 4,
-    INDEX_TIP: 8,
-    MIDDLE_TIP: 12,
-    RING_TIP: 16,
-    PINKY_TIP: 20,
-    PALM: 9 // 中指根，作为掌心参考点
+const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 100) : null;
+const holds = holdOverride === null ? {} : {
+    default: holdOverride,
+    fist: holdOverride,
+    point: holdOverride,
+    two: holdOverride,
+    open: holdOverride,
+    unknown: holdOverride
 };
 
-// 手部骨架连线（21 点连接关系）
-const HAND_CONNECTIONS = [
-    [0, 1], [1, 2], [2, 3], [3, 4],          // 拇指
-    [0, 5], [5, 6], [6, 7], [7, 8],          // 食指
-    [5, 9], [9, 10], [10, 11], [11, 12],     // 中指
-    [9, 13], [13, 14], [14, 15], [15, 16],   // 无名指
-    [13, 17], [17, 18], [18, 19], [19, 20],  // 小指
-    [0, 17]                                   // 手腕到小指根
-];
+function positiveNumber(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : fallback;
+}
 
-// 全局手势状态（main.js 读取）
+function nonNegativeNumber(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) && number >= 0 ? number : fallback;
+}
+
+function parseResolution(value) {
+    const match = /^\s*(\d+)\s*x\s*(\d+)\s*$/i.exec(value);
+    if (!match) return { width: 1280, height: 720 };
+    return { width: Math.max(1, Number(match[1])), height: Math.max(1, Number(match[2])) };
+}
+
 window.gestureState = {
-    ready: false,       // 模型是否加载完成
-    enabled: false,     // 是否检测到手（激活手势控制）
-    hands: 0,           // 手数量 0/1/2
-    isFist: false,      // 单手是否握拳
-    gestureType: 'unknown', // 单手手势类型: open/fist/point/unknown
-    palmX: 0,           // 掌心归一化 x [-1, 1]（EMA 平滑后）
-    palmY: 0,           // 掌心归一化 y [-1, 1]（EMA 平滑后）
-    pinchDistance: 0,   // 双手掌心间距（EMA 平滑后）
-    edge: false         // 掌心是否在画面边缘（死区，忽略旋转）
+    ready: false,
+    enabled: false,
+    hands: 0,
+    isFist: false,
+    gestureType: 'unknown',
+    palmX: 0,
+    palmY: 0,
+    pinchDistance: 0,
+    edge: false,
+    seq: 0,
+    dtMs: 0,
+    deltaX: 0,
+    deltaY: 0,
+    pinch: false,
+    confidence: 0,
+    detectMs: 0,
+    detectFps: 0,
+    debug: null
 };
 
 let video = null;
@@ -48,251 +66,334 @@ let canvas = null;
 let ctx = null;
 let statusEl = null;
 let handLandmarker = null;
-let lastDetect = 0;
+let lastDetectAt = 0;
+let lastSampleAt = null;
+let consecutiveErrors = 0;
+let lastStatus = '';
+let confirmedHands = 0;
+let pendingHands = 0;
+let pendingHandsCount = 0;
+let previousPalm = null;
+let previousHands = 0;
 
-// EMA 平滑参数（新值权重）
-const SMOOTH = 0.4;
-let smoothPalmX = 0;
-let smoothPalmY = 0;
-let smoothPinch = 0;
+const palmXFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
+const palmYFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
+const pinchFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta: Math.min(beta, 0.005) });
+const curlTracker = new Core.CurlTracker();
+const pinchTracker = new Core.PinchTracker();
+const typeStabilizer = new Core.TypeStabilizer(holds);
+const pairMatcher = new Core.PairMatcher();
 
 function updateStatus(text) {
-    if (statusEl) statusEl.textContent = text;
+    if (!statusEl) return;
+    if (!debugMode && text === lastStatus) return;
+    lastStatus = text;
+    statusEl.textContent = text;
 }
 
-// ---- 手势计算（与 Worker 版一致） ----
-
-function dist(a, b) {
-    const dx = a.x - b.x, dy = a.y - b.y, dz = (a.z || 0) - (b.z || 0);
-    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+function resetTracking() {
+    palmXFilter.reset();
+    palmYFilter.reset();
+    pinchFilter.reset();
+    curlTracker.reset();
+    pinchTracker.reset();
+    typeStabilizer.reset();
+    pairMatcher.reset();
+    previousPalm = null;
+    previousHands = 0;
 }
 
-// 手指弯曲判定：指尖到指根(MCP) 与 指根到手腕 的相对比值
-// 伸直时指尖到MCP(指骨)明显大于 MCP到手腕(掌骨)（>1.2倍）；弯曲时指尖缩到指根旁（<0.8倍）
-// 每根手指独立校准，不受手大小/远近影响，比全局 handScale 归一化更鲁棒
-function isFingerCurled(lm, tipIdx, mcpIdx) {
-    const dTipMcp = dist(lm[tipIdx], lm[mcpIdx]);
-    const dMcpWrist = dist(lm[mcpIdx], lm[IDX.WRIST]);
-    if (dMcpWrist < 0.001) return false;
-    return dTipMcp < dMcpWrist * 0.8;
+function handConfidence(handedness, index) {
+    const categories = handedness?.[index] || [];
+    const scores = categories.map((item) => Number(item.score)).filter(Number.isFinite);
+    return scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : 0;
 }
 
-// 手势分类：按四指弯曲计数
-// 返回: open=张开(0弯曲) fist=握拳(≥3弯曲且食指弯曲) point=竖食指(≥3弯曲且食指伸直)
-//       two=V(弯曲数=2且食中指伸直) unknown=无法识别
-function classifyGesture(lm) {
-    const fingerMcps = [5, 9, 13, 17]; // 食/中/无名/小指根（MCP）
-    const tips = [IDX.INDEX_TIP, IDX.MIDDLE_TIP, IDX.RING_TIP, IDX.PINKY_TIP];
-    let curled = 0;
-    for (let i = 0; i < 4; i++) {
-        if (isFingerCurled(lm, tips[i], fingerMcps[i])) curled++;
+function averageConfidence(handedness, count) {
+    if (!count) return 0;
+    let total = 0;
+    for (let i = 0; i < count; i++) total += handConfidence(handedness, i);
+    return total / count;
+}
+
+function statusFor(type, hands) {
+    if (hands === 2) return '双手 → 缩放';
+    if (type === 'point') return '单手指向 → 前进';
+    if (type === 'fist') return '单手握拳 → 后退';
+    if (type === 'open') return '单手张开 → 旋转';
+    if (type === 'two') return 'V 手势 → 查看附近星球';
+    if (type === 'pinch') return '单手捏合';
+    return '手势未识别';
+}
+
+function resetOutputForNoHand(st) {
+    st.enabled = false;
+    st.hands = 0;
+    st.gestureType = 'unknown';
+    st.isFist = false;
+    st.palmX = 0;
+    st.palmY = 0;
+    st.pinchDistance = 0;
+    st.edge = false;
+    st.deltaX = 0;
+    st.deltaY = 0;
+    st.pinch = false;
+    st.confidence = 0;
+    st.debug = debugMode ? { curls: [false, false, false, false], ratios: [0, 0, 0, 0], rawX: 0, rawY: 0 } : null;
+    resetTracking();
+    confirmedHands = 0;
+    pendingHands = 0;
+    pendingHandsCount = 0;
+    updateStatus('未检测到手');
+}
+
+function updateHandCount(rawCount) {
+    const count = Math.min(2, rawCount);
+    if (count === 0) {
+        confirmedHands = 0;
+        pendingHands = 0;
+        pendingHandsCount = 0;
+        return { confirmed: 0, waiting: false };
     }
-    if (curled === 0) return 'open';
-    const indexCurled = isFingerCurled(lm, tips[0], fingerMcps[0]);
-    // fist：至少三指弯曲且食指也弯曲（握拳时小指可能不完全收拢）
-    if (curled >= 3 && indexCurled) return 'fist';
-    // point：至少三指弯曲但食指伸直
-    if (curled >= 3) return 'point';
-    // V（victory）：弯曲数=2 且食指+中指都伸直（无名指+小指弯曲）。
-    // 弯曲数天然区分：open=0、two=2、point/fist≥3，不会与现有手势冲突
-    if (curled === 2 &&
-        !isFingerCurled(lm, tips[0], fingerMcps[0]) &&
-        !isFingerCurled(lm, tips[1], fingerMcps[1])) {
-        return 'two';
+    if (confirmedHands === 0) {
+        confirmedHands = count;
+        return { confirmed: count, waiting: false };
     }
-    return 'unknown';
-}
-
-// 手势类型稳定：连续 STABLE_FRAMES 帧相同才切换，抑制单帧抖动误判
-let pendingType = 'unknown', pendingCount = 0, stableType = 'unknown';
-function stabilizeType(newType) {
-    if (newType === pendingType) {
-        pendingCount++;
-    } else {
-        pendingType = newType;
-        pendingCount = 1;
+    if (count === confirmedHands) {
+        pendingHands = 0;
+        pendingHandsCount = 0;
+        return { confirmed: confirmedHands, waiting: false };
     }
-    if (pendingCount >= 3) stableType = pendingType;
-    return stableType;
-}
-
-function palmCenter(lm) {
-    return { x: lm[IDX.PALM].x, y: lm[IDX.PALM].y };
-}
-
-// 计算手势状态（handedness 固定左右手，避免手顺序互换导致抖动）
-function computeGesture(hands, handedness) {
-    const result = {
-        gestureType: 'unknown',
-        isFist: false,
-        palmX: 0,
-        palmY: 0,
-        pinchDistance: 0
-    };
-    const n = hands.length;
-    if (n === 0) return result;
-
-    if (n === 1) {
-        const lm = hands[0];
-        result.gestureType = classifyGesture(lm);
-        result.isFist = (result.gestureType === 'fist');
-        const palm = palmCenter(lm);
-        result.palmX = palm.x * 2 - 1;
-        result.palmY = -(palm.y * 2 - 1);
-    } else {
-        // 双手：按 handedness 固定左右手
-        let leftLm = null, rightLm = null;
-        for (let i = 0; i < hands.length; i++) {
-            const h = (handedness[i] && handedness[i][0]) ? handedness[i][0].categoryName : '';
-            if (h === 'Left') leftLm = hands[i];
-            else if (h === 'Right') rightLm = hands[i];
-        }
-        if (!leftLm && !rightLm) { leftLm = hands[0]; rightLm = hands[1]; }
-        if (leftLm && rightLm) {
-            const pl = palmCenter(leftLm);
-            const pr = palmCenter(rightLm);
-            result.pinchDistance = dist(pl, pr);
-            result.palmX = ((pl.x + pr.x) / 2) * 2 - 1;
-            result.palmY = -(((pl.y + pr.y) / 2) * 2 - 1);
-        }
+    if (pendingHands === count) pendingHandsCount++;
+    else {
+        pendingHands = count;
+        pendingHandsCount = 1;
     }
-    return result;
+    if (pendingHandsCount < 2) return { confirmed: confirmedHands, waiting: true };
+    confirmedHands = count;
+    pendingHands = 0;
+    pendingHandsCount = 0;
+    resetTracking();
+    return { confirmed: confirmedHands, waiting: false };
 }
 
-// 处理检测结果 → 更新 window.gestureState（EMA 平滑 + 边缘死区）
-function processResults(hands, handedness) {
-    const g = computeGesture(hands, handedness);
+function processResults(hands, handedness, nowMs, detectionElapsed) {
     const st = window.gestureState;
-    st.hands = hands.length;
+    const previousSampleAt = lastSampleAt;
+    lastSampleAt = nowMs;
+    st.seq++;
+    st.dtMs = previousSampleAt === null
+        ? Core.clamp(intervalMs, 10, 200)
+        : Core.clamp(nowMs - previousSampleAt, 10, 200);
+    if (detectionElapsed !== null) {
+        st.detectMs = st.detectMs ? st.detectMs * 0.8 + detectionElapsed * 0.2 : detectionElapsed;
+    }
+    if (previousSampleAt !== null) {
+        const sampleRate = 1000 / Math.max(1, nowMs - previousSampleAt);
+        st.detectFps = st.detectFps ? st.detectFps * 0.8 + sampleRate * 0.2 : sampleRate;
+    }
 
-    if (hands.length === 0) {
-        st.enabled = false;
-        st.isFist = false;
-        st.edge = false;
-        updateStatus('未检测到手');
+    const countState = updateHandCount(hands.length);
+    if (!hands.length) {
+        resetOutputForNoHand(st);
+        return;
+    }
+    if (countState.waiting) {
+        st.deltaX = 0;
+        st.deltaY = 0;
+        st.pinchDistance = 0;
+        st.pinch = false;
+        st.debug = debugMode ? st.debug : null;
         return;
     }
 
+    const count = countState.confirmed;
     st.enabled = true;
-    st.gestureType = stabilizeType(g.gestureType || 'unknown');
-    st.isFist = (st.gestureType === 'fist');
-
-    // EMA 平滑：抑制抖动
-    smoothPalmX = smoothPalmX * (1 - SMOOTH) + g.palmX * SMOOTH;
-    smoothPalmY = smoothPalmY * (1 - SMOOTH) + g.palmY * SMOOTH;
-    smoothPinch = smoothPinch * (1 - SMOOTH) + g.pinchDistance * SMOOTH;
-
-    st.palmX = smoothPalmX;
-    st.palmY = smoothPalmY;
-    st.pinchDistance = smoothPinch;
-
-    // 边缘死区：掌心太靠画面边缘时标记，main.js 忽略旋转增量
-    st.edge = Math.abs(smoothPalmX) > 0.85 || Math.abs(smoothPalmY) > 0.85;
-
-    if (hands.length === 1) {
-        if (st.gestureType === 'point') updateStatus('单手指向 → 前进');
-        else if (st.gestureType === 'fist') updateStatus('单手握拳 → 后退');
-        else if (st.gestureType === 'open') updateStatus('单手张开 → 旋转');
-        else if (st.gestureType === 'two') updateStatus('V 手势 → 查看附近星球');
-        else updateStatus('手势未识别');
+    st.hands = count;
+    st.confidence = averageConfidence(handedness, hands.length);
+    let rawX = 0;
+    let rawY = 0;
+    let rawPinchDistance = 0;
+    let curls = [false, false, false, false];
+    let ratios = [0, 0, 0, 0];
+    if (count === 1) {
+        const lm = hands[0];
+        const palm = lm[Core.IDX.PALM];
+        rawX = palm.x * 2 - 1;
+        rawY = -(palm.y * 2 - 1);
+        const curlResult = curlTracker.update(lm);
+        curls = curlResult.curls;
+        ratios = curlResult.ratios;
+        const pinchResult = pinchTracker.update(lm);
+        const type = Core.classifyGesture(lm, curls, pinchResult.pinch);
+        st.gestureType = typeStabilizer.update(type, nowMs);
+        st.pinch = pinchResult.pinch;
+        st.pinchDistance = 0;
     } else {
-        updateStatus('双手 → 缩放');
+        const pair = pairMatcher.match(hands, handedness);
+        if (pair) {
+            const leftPalm = hands[pair.left][Core.IDX.PALM];
+            const rightPalm = hands[pair.right][Core.IDX.PALM];
+            rawX = ((leftPalm.x + rightPalm.x) / 2) * 2 - 1;
+            rawY = -(((leftPalm.y + rightPalm.y) / 2) * 2 - 1);
+            const scale = (Core.handScale(hands[pair.left]) + Core.handScale(hands[pair.right])) / 2;
+            rawPinchDistance = Core.dist3(leftPalm, rightPalm) / scale;
+        }
+        st.gestureType = 'unknown';
+        st.isFist = false;
+        st.pinch = false;
+    }
+
+    const filteredX = palmXFilter.filter(rawX, nowMs);
+    const filteredY = palmYFilter.filter(rawY, nowMs);
+    const filteredPinch = count === 2 ? pinchFilter.filter(rawPinchDistance, nowMs) : 0;
+    st.deltaX = previousHands === count && previousPalm
+        ? Core.clamp(filteredX - previousPalm.x, -0.15, 0.15) : 0;
+    st.deltaY = previousHands === count && previousPalm
+        ? Core.clamp(filteredY - previousPalm.y, -0.15, 0.15) : 0;
+    st.palmX = filteredX;
+    st.palmY = filteredY;
+    st.pinchDistance = filteredPinch;
+    st.isFist = st.gestureType === 'fist';
+    st.edge = Math.abs(filteredX) > edgeThreshold || Math.abs(filteredY) > edgeThreshold;
+    previousPalm = { x: filteredX, y: filteredY };
+    previousHands = count;
+    st.debug = debugMode ? { curls, ratios, rawX, rawY } : null;
+    if (debugMode) {
+        updateStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}/${st.detectMs.toFixed(1)}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
+    } else {
+        updateStatus(statusFor(st.gestureType, count));
     }
 }
 
-// 画手部骨架到 overlay canvas
 function drawLandmarks(hands) {
-    if (!ctx) return;
+    if (!ctx || !canvas) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!hands) return;
-    for (const lm of hands) {
-        drawHand(lm);
-    }
+    for (const lm of hands || []) drawHand(lm);
 }
 
 function drawHand(lm) {
     const w = canvas.width;
     const h = canvas.height;
-
-    // 画连线（直接用原始坐标，视频与 canvas 都通过 CSS 镜像对齐）
     ctx.strokeStyle = '#00ff88';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    for (const [a, b] of HAND_CONNECTIONS) {
+    for (const [a, b] of Core.HAND_CONNECTIONS) {
         ctx.moveTo(lm[a].x * w, lm[a].y * h);
         ctx.lineTo(lm[b].x * w, lm[b].y * h);
     }
     ctx.stroke();
-
-    // 画关键点
     for (let i = 0; i < lm.length; i++) {
         const x = lm[i].x * w;
         const y = lm[i].y * h;
-        const isPalm = (i === IDX.PALM);
-        ctx.fillStyle = isPalm ? '#ffaa00' : '#00ff88';
+        ctx.fillStyle = i === Core.IDX.PALM ? '#ffaa00' : '#00ff88';
         ctx.beginPath();
-        ctx.arc(x, y, isPalm ? 6 : 3, 0, Math.PI * 2);
+        ctx.arc(x, y, i === Core.IDX.PALM ? 6 : 3, 0, Math.PI * 2);
         ctx.fill();
     }
 }
 
-// 检测循环：主线程直接推理（25fps 节流，避免阻塞渲染）
-function detectLoop() {
-    requestAnimationFrame(detectLoop);
-    const now = performance.now();
+function scheduleDetection() {
+    if (!video) return;
+    if (typeof video.requestVideoFrameCallback === 'function') {
+        video.requestVideoFrameCallback(() => {
+            detectFrame();
+            scheduleDetection();
+        });
+    } else {
+        requestAnimationFrame(() => {
+            detectFrame();
+            scheduleDetection();
+        });
+    }
+}
+
+function detectFrame() {
     if (!video || video.readyState < 2 || !handLandmarker) return;
-    if (now - lastDetect < 40) return; // 40ms ≈ 25fps
-    lastDetect = now;
+    const now = performance.now();
+    if (now - lastDetectAt < intervalMs) return;
+    lastDetectAt = now;
+    const started = performance.now();
     try {
         const results = handLandmarker.detectForVideo(video, now);
-        const hands = results.landmarks || [];
-        processResults(hands, results.handedness || []);
-        drawLandmarks(hands);
-    } catch (err) {
-        // 单帧错误忽略，下一帧继续
+        processResults(results.landmarks || [], results.handedness || [], now, performance.now() - started);
+        drawLandmarks(results.landmarks || []);
+        consecutiveErrors = 0;
+    } catch (error) {
+        consecutiveErrors++;
+        if (consecutiveErrors > 30) updateStatus('手势检测连续失败');
+    }
+}
+
+async function createLandmarker(vision) {
+    const options = (delegate) => ({
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.6,
+        minHandPresenceConfidence: 0.6,
+        minTrackingConfidence: 0.6
+    });
+    if (forceCpu) return HandLandmarker.createFromOptions(vision, options('CPU'));
+    try {
+        return await HandLandmarker.createFromOptions(vision, options('GPU'));
+    } catch (gpuError) {
+        console.warn('GPU delegate 初始化失败，改用 CPU:', gpuError);
+        return HandLandmarker.createFromOptions(vision, options('CPU'));
+    }
+}
+
+async function getCameraStream() {
+    const requested = {
+        video: {
+            facingMode: 'user',
+            width: { ideal: resolution.width },
+            height: { ideal: resolution.height },
+            frameRate: { ideal: 30 }
+        }
+    };
+    try {
+        return await navigator.mediaDevices.getUserMedia(requested);
+    } catch (error) {
+        // 设备不接受理想参数时退回浏览器默认摄像头约束。
+        console.warn('摄像头理想约束不可用，退回默认约束:', error);
+        return navigator.mediaDevices.getUserMedia({ video: true });
     }
 }
 
 async function initGesture() {
+    statusEl = document.getElementById('gesture-status');
+    video = document.getElementById('gesture-video');
+    canvas = document.getElementById('gesture-canvas');
+    ctx = canvas ? canvas.getContext('2d') : null;
+    if (canvas) {
+        canvas.width = 640;
+        canvas.height = 480;
+    }
+    if (!enabledByUrl) {
+        updateStatus('手势已禁用');
+        return;
+    }
     try {
-        statusEl = document.getElementById('gesture-status');
-        video = document.getElementById('gesture-video');
-        canvas = document.getElementById('gesture-canvas');
-        ctx = canvas.getContext('2d');
-
-        // 检查摄像头 API 可用性（需要 HTTPS 或 localhost）
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (!navigator.mediaDevices?.getUserMedia) {
             updateStatus('需要 HTTPS 或 localhost 才能使用摄像头');
             return;
         }
-
         updateStatus('请求摄像头权限...');
-
-        // 获取摄像头
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: 640, height: 480 }
-        });
-        video.srcObject = stream;
-        await video.play();
-
+        video.srcObject = await getCameraStream();
+        try {
+            await video.play();
+        } catch (playError) {
+            console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
+        }
         updateStatus('加载手势模型...');
-
-        // 主线程加载 MediaPipe（有 document，WASM 通过 <script> 动态加载 + GPU delegate 正常）
         const vision = await FilesetResolver.forVisionTasks(WASM_URL);
-        handLandmarker = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: {
-                modelAssetPath: MODEL_URL,
-                delegate: 'GPU'
-            },
-            runningMode: 'VIDEO',
-            numHands: 2
-        });
-
+        handLandmarker = await createLandmarker(vision);
         window.gestureState.ready = true;
         updateStatus('就绪');
-        detectLoop();
-    } catch (err) {
-        console.error('手势初始化失败:', err);
+        scheduleDetection();
+    } catch (error) {
+        console.error('手势初始化失败:', error);
         updateStatus('摄像头/模型加载失败');
     }
 }
