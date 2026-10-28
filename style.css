@@ -171,6 +171,28 @@ body.has-planet-info #info {
     box-shadow: 0 0 16px rgba(255, 189, 92, 0.14);
 }
 
+/* 倒放沿用时间控制的暖色玻璃反馈，以青绿边缘轻点出方向变化。 */
+#time-reverse.is-active {
+    border-color: rgba(151, 222, 202, 0.62);
+    color: #d7f4df;
+    background: linear-gradient(135deg, rgba(255, 192, 93, 0.17), rgba(73, 181, 164, 0.17));
+    box-shadow: 0 0 12px rgba(102, 205, 180, 0.12);
+}
+
+#sim-date {
+    display: inline-block;
+    margin-left: 1px;
+    padding: 0 3px 0 9px;
+    border-left: 1px solid rgba(177, 207, 255, 0.2);
+    color: rgba(214, 228, 255, 0.9);
+    font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.015em;
+    line-height: 1;
+    white-space: nowrap;
+}
+
 /* 手势开启状态：比速度档位更克制，但仍能一眼辨认 */
 #gesture-toggle[aria-pressed="true"] {
     border-color: rgba(128, 210, 193, 0.62);
@@ -183,12 +205,14 @@ body.has-planet-info #info {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex: 0 0 auto;
 }
 
 .scale-group {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex: 0 0 auto;
 }
 
 /* 比例是辅助视图选项，保持比速度档位更安静的选中反馈。 */
@@ -203,6 +227,8 @@ body.has-planet-info #info {
     margin: 0 2px 0 3px;
     color: rgba(197, 211, 241, 0.6);
     font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 /* 紧凑手势速查：默认是右侧角标，展开后仍在摄像头面板上方 */
@@ -272,6 +298,7 @@ body.has-planet-info #info {
     }
 
     #controls {
+        flex-wrap: wrap;
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         gap: 5px;
         max-width: calc(100vw - 20px);
@@ -282,6 +309,16 @@ body.has-planet-info #info {
     #controls button {
         padding: 6px 8px;
         font-size: 11px;
+    }
+
+    #sim-date {
+        font-size: 11px;
+    }
+
+    /* 次级档位成组落在第二行，让暂停、倒放和日期保持一眼可读。 */
+    #time-speed,
+    #scale-toggle {
+        order: 2;
     }
 
     .speed-group {
@@ -311,23 +348,31 @@ body.has-planet-info #info {
 
 @media (max-width: 460px) {
     #controls {
-        flex-wrap: wrap;
         width: calc(100vw - 20px);
     }
 
     #time-pause,
+    #time-reverse,
     #gesture-toggle {
-        flex: 1 1 42%;
+        flex: 0 1 auto;
+    }
+
+    #controls button {
+        padding: 5px 6px;
+        font-size: 10px;
+    }
+
+    #sim-date {
+        padding: 0 1px 0 7px;
+        font-size: 11px;
     }
 
     #time-speed {
-        order: 3;
         flex: 1 1 auto;
         justify-content: center;
     }
 
     #scale-toggle {
-        order: 3;
         flex: 0 0 auto;
     }
 
@@ -340,18 +385,6 @@ body.has-planet-info #info {
     #controls #scale-toggle button {
         padding-left: 7px;
         padding-right: 7px;
-    }
-}
-
-/* 窄平板/小窗口先让比例控件独立落到第二行，避免四组控件互相挤压。 */
-@media (min-width: 461px) and (max-width: 560px) {
-    #controls {
-        flex-wrap: wrap;
-        width: calc(100vw - 40px);
-    }
-
-    #scale-toggle {
-        order: 3;
     }
 }
 
@@ -474,13 +507,13 @@ body.has-planet-info #info {
 /*
  * 移动端底部安全区（必须放在 #gesture-panel 的基础规则之后）。
  * <=460px 的控制条固定为两行，按约 84px 高度预留 132px 的底部空间；
- * 461~768px 为单行控制条，预留 76px。两档均额外保留约 10px 间距。
+ * 461~768px 的控制条为两行，预留 112px。两档均额外保留约 10px 间距。
  * 桌面端不覆盖基础 bottom:20px，保持原布局。
  */
 @media (min-width: 461px) and (max-width: 768px) {
     #gesture-panel {
         right: 10px;
-        bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(112px + env(safe-area-inset-bottom, 0px));
         width: 170px;
     }
 }

@@ -19,7 +19,7 @@ const browser = await launchBrowser();
 // 桌面（展开手势速查）
 {
     const { context, page } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
-    await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
+    await page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(8000);
     await page.click('#gesture-help-toggle').catch(() => { });
     await page.waitForTimeout(400);
@@ -30,7 +30,7 @@ const browser = await launchBrowser();
 // 移动端
 {
     const { context, page } = await openPage(browser, { viewport: { width: 390, height: 844 } });
-    await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
+    await page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(8000);
     await page.screenshot({ path: path.join(OUTPUT, 'mobile.png') });
     await context.close();
@@ -47,7 +47,7 @@ const browser = await launchBrowser();
         await new Promise((resolve) => setTimeout(resolve, 5000));
         route.continue();
     });
-    page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 }).catch(() => { });
+    page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 }).catch(() => { });
     await page.waitForTimeout(6000);
     await page.screenshot({ path: path.join(OUTPUT, 'loading.png') });
     await context.close();
@@ -58,6 +58,8 @@ const browser = await launchBrowser();
     const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
     await page.goto(`${server.url}/?debug=1&scale=real`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(9000);
+    // 文档图：隐藏调试模式下的状态栏（其内容已由手势 HUD 呈现）
+    await page.addStyleTag({ content: '#gesture-status { display: none !important; }' });
     const fit = await page.evaluate(() => {
         window.SSG.camera.resetView();
         const debug = window.__ssgDebug;
@@ -93,6 +95,7 @@ const browser = await launchBrowser();
     const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
     await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(9000);
+    await page.addStyleTag({ content: '#gesture-status { display: none !important; }' });
     await page.evaluate(() => {
         window.SSG.camera.focusByName('Jupiter');
     });

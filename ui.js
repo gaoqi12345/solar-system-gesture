@@ -47,6 +47,8 @@
     }
 
     var pauseButton = get('time-pause');
+    var reverseButton = get('time-reverse');
+    var simDate = get('sim-date');
     var speedGroup = get('time-speed');
     var scaleGroup = get('scale-toggle');
     var gestureButton = get('gesture-toggle');
@@ -181,6 +183,19 @@
             pauseButton.setAttribute('aria-pressed', paused ? 'true' : 'false');
         }
 
+        if (reverseButton) {
+            var reversing = isFinite(speed) && speed < 0;
+            if (reverseButton.classList) {
+                if (reversing) reverseButton.classList.add('is-active');
+                else reverseButton.classList.remove('is-active');
+            }
+            if (typeof reverseButton.setAttribute === 'function') {
+                reverseButton.setAttribute('aria-pressed', reversing ? 'true' : 'false');
+            }
+        }
+
+        updateSimDate(detail);
+
         if (!speedGroup || !isFinite(speed)) return;
         var speedButtons = speedGroup.querySelectorAll ? speedGroup.querySelectorAll('button[data-speed]') : [];
         for (var i = 0; i < speedButtons.length; i++) {
@@ -190,6 +205,19 @@
             if (active) speedButton.classList.add('is-active');
             else speedButton.classList.remove('is-active');
             speedButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+    }
+
+    function updateSimDate(detail) {
+        if (!simDate || !detail || typeof detail !== 'object') return;
+        try {
+            var simDays = Number(detail.simDays);
+            if (!isFinite(simDays)) return;
+            var date = new Date(Date.UTC(2026, 0, 1) + simDays * 86400000);
+            var value = date.toISOString().slice(0, 10);
+            if (simDate.textContent !== value) simDate.textContent = value;
+        } catch (error) {
+            // Ignore an invalid integration value and retain the last valid date.
         }
     }
 
@@ -245,6 +273,14 @@
             var paused = time.togglePause();
             if (typeof paused === 'boolean') updateTimeState({ paused: paused, speed: getCurrentSpeed(time) });
         } catch (error) { /* no-op */ }
+    });
+
+    on(reverseButton, 'click', function (event) {
+        var time = getTimeApi();
+        try {
+            if (time && typeof time.toggleReverse === 'function') time.toggleReverse();
+        } catch (error) { /* no-op */ }
+        blurButton(event && event.currentTarget ? event.currentTarget : reverseButton);
     });
 
     function getCurrentSpeed(time) {

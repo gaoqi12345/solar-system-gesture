@@ -146,6 +146,17 @@ export function readState(page) {
                 if (!panel || panel.style.display === 'none') return null;
                 return document.getElementById('planet-info-name')?.textContent ?? '';
             })(),
+            earthLabel: d ? {
+                scale: Number(d.planets[2].label.scale.x.toFixed(3)),
+                opacity: Number(Number(d.planets[2].label.material.opacity).toFixed(3)),
+                visible: d.planets[2].label.visible
+            } : null,
+            ghost: d && d.flareGhosts && d.flareGhosts[0] ? {
+                opacity: Number(Number(d.flareGhosts[0].material.opacity).toFixed(3)),
+                visible: d.flareGhosts[0].visible
+            } : null,
+            dateText: document.getElementById('sim-date')?.textContent ?? null,
+            reverseActive: document.getElementById('time-reverse')?.classList.contains('is-active') ?? null,
             ringVisible: ring ? ring.visible : null,
             els: {
                 controls: !!byId('controls'), toggle: !!byId('gesture-toggle'), pause: !!byId('time-pause'),

@@ -25,8 +25,8 @@
   - 点击行星：自动取景（平滑推近 + 持续跟随）并显示信息
   - 双击：回到太阳
   - 按 F：切换自由飞行模式
-- **时间控制**：暂停/继续与 0.25×～5× 倍速（控制条按钮或快捷键），作用于行星公转/自转等全部仿真运动
-- **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | R 回到太阳 | G 手势开关
+- **时间控制**：暂停/继续、0.25×～5× 倍速与**倒放**（`X` 或控制条按钮），作用于行星公转/自转等全部仿真运动；控制条实时显示**模拟日期**（1× 时 1000 秒 = 1 地球年，自 2026-01-01 起算，倒放时日期回退）
+- **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | X 倒放 | R 回到太阳 | G 手势开关
 - **加载进度**：纹理加载进度条，加载完成后进入场景
 - **健壮性与省电**：
   - 页面切到后台自动暂停手势检测；后台超过 60 秒自动**释放摄像头**（熄灭指示灯），回到前台自动恢复（不改变你的开关偏好）
@@ -38,8 +38,9 @@
 - **选中指示**：自动取景的太阳/行星带青色高亮环，摄像头面板内实时显示当前手势与置信度
 - **无障碍**：遵循系统「减少动态效果」（相机过渡改为瞬时、关闭装饰性脉动、UI 过渡关闭）；移动端适配刘海屏安全区（`safe-area-inset`）
 - **丰富的视觉效果**：
-  - 太阳多层日晕和镜头光晕
+  - 太阳多层日晕和镜头光晕（出屏前边缘平滑淡出）
   - 行星自转和公转动画
+  - 行星标签按距离自适应缩放并近远淡出（恒定屏幕尺寸）
   - 轨道流动粒子效果
   - 15000 颗星空粒子
 - **行星信息面板**：展示真实天文数据
@@ -162,8 +163,9 @@ solar-system-gesture/
 // 时间控制
 SSG.time.togglePause();          // 返回新的 paused
 SSG.time.setPaused(true);
-SSG.time.setSpeed(2);            // clamp 0.05 ~ 20
-SSG.time.getState();             // { paused, speed }
+SSG.time.setSpeed(2);            // 允许负值（倒放），幅度 clamp 0.05 ~ 20
+SSG.time.toggleReverse();        // 翻转速度符号，返回新速度
+SSG.time.getState();             // { paused, speed, simDays }（simDays 自 2026-01-01 起）
 
 // 相机
 SSG.camera.focusByName('Earth'); // 自动取景并持续跟随；找不到返回 false
@@ -175,7 +177,7 @@ SSG.gesture.disable();
 SSG.gesture.isEnabled();
 
 // window 事件
-// 'ssg-time-state'    { paused, speed }
+// 'ssg-time-state'    { paused, speed, simDays }（运行中约每 500ms 派发一次以刷新日期）
 // 'ssg-gesture-state' { enabled, reason: 'init' | 'user' | 'url' | 'error' }
 // 'ssg-load-progress' { loaded, total }
 // 'ssg-load-done'     {}

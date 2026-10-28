@@ -383,7 +383,98 @@ await runScenario('scaleFocus', async (page) => {
     check('真实档聚焦木星距离 ≈ 27.3×5', approx(state.camJupiterDist, 136.5, 14), `dist=${state.camJupiterDist?.toFixed(1)}`);
 }, '/?scale=real&debug=1');
 
-// ---------- 12. 后台暂停/恢复 ----------
+// ---------- 12. 时间倒放与模拟日期 ----------
+section('时间倒放与模拟日期');
+await runScenario('reverse', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.evaluate(() => window.SSG.time.setSpeed(1));
+    await page.waitForTimeout(1200);
+    const forwardRate = await measureAngleRate(page, 2500);
+    const before = await readState(page);
+
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('x');
+    await page.waitForTimeout(400);
+    const reversed = await readState(page);
+    const reverseRate = await measureAngleRate(page, 2500);
+    const after = await readState(page);
+
+    check('X 切换倒放（速度为负）', reversed.time?.speed < 0, `speed=${reversed.time?.speed}`);
+    check('倒放按钮高亮', reversed.reverseActive === true);
+    check('倒放后公转反向', reverseRate < -0.05, `fwd=${forwardRate.toFixed(3)} rev=${reverseRate.toFixed(3)}`);
+    check('模拟日期随倒放回退', Number(after.time?.simDays) < Number(before.time?.simDays),
+        `${Number(before.time?.simDays).toFixed(2)} → ${Number(after.time?.simDays).toFixed(2)}`);
+    check('日期文本格式正确', /^\d{4}-\d{2}-\d{2}$/.test(after.dateText || ''), String(after.dateText));
+
+    await page.evaluate(() => window.SSG.time.setSpeed(5));
+    await page.waitForTimeout(300);
+    const fastA = await readState(page);
+    await page.waitForTimeout(2500);
+    const fastB = await readState(page);
+    const dateA = fastA.dateText;
+    const dateB = fastB.dateText;
+    const simDeltaDays = Number(fastB.time?.simDays) - Number(fastA.time?.simDays);
+    check('5× 下模拟日期推进', dateA !== dateB, `${dateA} → ${dateB}`);
+    // 2.5 秒 × 5 倍速 × (365.25 天 / 1000 模拟秒) ≈ 4.57 天（防止换算系数写错量级）
+    check('模拟日期推进速率正确（2.5s@5× ≈ 4.6 天）', simDeltaDays >= 3.0 && simDeltaDays <= 6.5,
+        `Δ=${simDeltaDays.toFixed(2)} 天`);
+    await page.evaluate(() => window.SSG.time.setSpeed(1));
+});
+
+// ---------- 13. 行星标签 LOD ----------
+section('行星标签 LOD');
+await runScenario('labelLod', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(4000);
+    const near = await readState(page);
+    check('近距离标签缩小到下限附近', near.earthLabel && near.earthLabel.scale >= 3.4 && near.earthLabel.scale <= 6,
+        `scale=${near.earthLabel?.scale}`);
+
+    await page.evaluate(() => {
+        const debug = window.__ssgDebug;
+        debug.controls.dispatchEvent({ type: 'start' }); // 清除聚焦跟随
+        const offset = debug.camera.position.clone().sub(debug.controls.target);
+        debug.camera.position.copy(debug.controls.target).add(offset.multiplyScalar(5));
+    });
+    await page.waitForTimeout(900);
+    const far = await readState(page);
+    check('远距离标签变大且不超上限', far.earthLabel && far.earthLabel.scale > near.earthLabel.scale && far.earthLabel.scale <= 34.1,
+        `scale=${far.earthLabel?.scale}`);
+    check('标签透明度合法', far.earthLabel && far.earthLabel.opacity >= 0 && far.earthLabel.opacity <= 1,
+        `opacity=${far.earthLabel?.opacity}`);
+});
+
+// ---------- 14. 镜头光晕边缘淡出 ----------
+section('光晕边缘淡出');
+await runScenario('flareEdge', async (page) => {
+    await page.waitForTimeout(3000);
+    const centered = await readState(page);
+    check('太阳居中时光晕满强度可见', centered.ghost && centered.ghost.visible === true && centered.ghost.opacity >= 0.9,
+        `opacity=${centered.ghost?.opacity}`);
+
+    await page.evaluate(() => {
+        const debug = window.__ssgDebug;
+        debug.controls.target.set(42, 0, 0);
+        debug.camera.position.set(0, 0, 60);
+    });
+    await page.waitForTimeout(1200);
+    const nearEdge = await readState(page);
+    check('太阳接近屏幕边缘时光晕淡出', nearEdge.ghost && nearEdge.ghost.visible === true
+        && nearEdge.ghost.opacity > 0.1 && nearEdge.ghost.opacity < 0.95, `opacity=${nearEdge.ghost?.opacity}`);
+
+    await page.evaluate(() => {
+        const debug = window.__ssgDebug;
+        debug.controls.target.set(90, 0, 0);
+        debug.camera.position.set(0, 0, 60);
+    });
+    await page.waitForTimeout(1200);
+    const offScreen = await readState(page);
+    check('太阳移出画面后光晕隐藏', offScreen.ghost && offScreen.ghost.visible === false && offScreen.ghost.opacity <= 0.05,
+        `visible=${offScreen.ghost?.visible} opacity=${offScreen.ghost?.opacity}`);
+});
+
+// ---------- 15. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });

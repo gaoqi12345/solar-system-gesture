@@ -179,6 +179,7 @@ let focusTarget = null; // 平滑聚焦目标
 var focusRef = null; // 当前持续跟随的目标（行星条目或太阳）
 let sunGlows = []; // 太阳三层日晕引用
 let lensFlareSprites = []; // 太阳镜头光晕的幽灵光斑（屏幕空间，animate 更新）
+var flareSprites = []; // 太阳镜头光晕的统一 Sprite 引用（用于边缘淡出）
 let ghostPrevNdc = []; // 幽灵光斑上一帧 NDC 位置（用于 lerp 平滑）
 let orbitDots = []; // 轨道流动粒子（美化用，animate 更新位置）
 const SUN_RADIUS = 20; // 太阳本体半径（与 createSun 一致）
@@ -195,14 +196,26 @@ var gesturePrevType = 'unknown';
 var gestureLastPinchSelect = 0;
 
 var timeState = { paused: false, speed: 1 };
+var simClockMs = 0;
+var SIM_SECONDS_PER_YEAR = 1000;
+var timeStateDispatchAt = 0;
 function simDelta(delta) {
     return timeState.paused ? 0 : delta * timeState.speed;
 }
 
-function dispatchTimeState() {
+function getSimDays() {
+    return simClockMs / 1000 / SIM_SECONDS_PER_YEAR * 365.25;
+}
+
+function dispatchTimeState(now) {
     window.dispatchEvent(new CustomEvent('ssg-time-state', {
-        detail: { paused: timeState.paused, speed: timeState.speed }
+        detail: {
+            paused: timeState.paused,
+            speed: timeState.speed,
+            simDays: getSimDays()
+        }
     }));
+    timeStateDispatchAt = typeof now === 'number' ? now : performance.now();
 }
 
 // ========== 运行参数（URL 可覆盖，便于调参：?sens=3.5&speed=45）==========
@@ -224,6 +237,7 @@ var CONFIG = {
 // 复用的临时对象（避免每帧分配触发 GC）
 var _sunNdcVec = new THREE.Vector3();
 var _ghostPosVec = new THREE.Vector3();
+var _labelWorldVec = new THREE.Vector3();
 var _ringCenterTmp = new THREE.Vector3();
 var _moveDirVec = new THREE.Vector3();
 var _offsetVec = new THREE.Vector3();
@@ -350,7 +364,8 @@ function init() {
         if (new URLSearchParams(window.location.search).get('debug') === '1') {
             window.__ssgDebug = {
                 planets: planets, camera: camera, renderer: renderer,
-                scene: scene, controls: controls, sun: sun, config: CONFIG
+                scene: scene, controls: controls, sun: sun, config: CONFIG,
+                flareGhosts: lensFlareSprites, flareSprites: flareSprites
             };
         }
 
@@ -533,6 +548,7 @@ function createLensFlare() {
     }));
     mainGlow.scale.set(90, 90, 1);
     scene.add(mainGlow);
+    flareSprites.push({ sprite: mainGlow, baseOpacity: 1 });
 
     // 十字光芒（4 条细长光带，绕视线轴旋转 45° 分布）
     for (var i = 0; i < 4; i++) {
@@ -552,6 +568,7 @@ function createLensFlare() {
         // 注意：Sprite 的对象旋转会被渲染器忽略，旋转必须设在材质上
         ray.material.rotation = i * Math.PI / 4;
         scene.add(ray);
+        flareSprites.push({ sprite: ray, baseOpacity: 0.35 });
     }
 
     // 幽灵光斑（ghost flares，屏幕空间：位于屏幕中心到太阳连线的反向延长线）
@@ -573,6 +590,7 @@ function createLensFlare() {
         ghost.visible = false;
         scene.add(ghost);
         lensFlareSprites.push(ghost);
+        flareSprites.push({ sprite: ghost, baseOpacity: 1 });
         ghostPrevNdc.push(new THREE.Vector2(999, 999)); // 初始值远离屏幕中心，首帧不插值
     }
 }
@@ -1084,6 +1102,9 @@ function onKeyDown(e) {
         e.preventDefault();
         if (window.SSG.gesture.isEnabled()) window.SSG.gesture.disable();
         else window.SSG.gesture.enable();
+    } else if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault();
+        window.SSG.time.toggleReverse();
     } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         toggleControlMode();
@@ -1406,6 +1427,10 @@ function animate() {
     var delta = Math.min((now - prevTime) / 1000, 0.1); // 限制 delta 防止 tab 切换后跳变
     prevTime = now;
     var time = now * 0.001;
+    simClockMs += simDelta(delta) * 1000;
+    if (!timeState.paused && now - timeStateDispatchAt >= 500) {
+        dispatchTimeState(now);
+    }
 
     // 行星比例平滑过渡（太阳及其光晕完全不参与）
     updateScaleMix(delta);
@@ -1473,6 +1498,16 @@ function animate() {
         if (item.ringMaterial) {
             item.ringMaterial.uniforms.uRingCenter.value.copy(item.planet.getWorldPosition(_ringCenterTmp));
         }
+
+        // 标签保持恒定屏幕尺寸，并在近距离/远距离淡出，减少视线干扰
+        var labelWorld = item.label.getWorldPosition(_labelWorldVec);
+        var labelDistance = camera.position.distanceTo(labelWorld);
+        var labelSize = clampNum(labelDistance * 0.06, 3.5, 34);
+        item.label.scale.set(labelSize, labelSize * 0.25, 1);
+        var labelAlpha = clampNum((labelDistance - 25) / 20, 0, 1) *
+            clampNum((1200 - labelDistance) / 400, 0, 1);
+        item.label.material.opacity = labelAlpha;
+        item.label.visible = labelAlpha > 0.02;
     });
 
     // 星空缓慢旋转（0.00005/帧 @60fps）
@@ -1590,6 +1625,11 @@ function animate() {
     if (lensFlareSprites.length > 0 && sun) {
         var sunNdc = _sunNdcVec.copy(sun.position).project(camera);
         var inFront = sunNdc.z < 1 && sunNdc.z > -1;
+        var edge = Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y));
+        var edgeFade = inFront ? clampNum((1.05 - edge) / 0.3, 0, 1) : 0;
+        for (var fi = 0; fi < flareSprites.length; fi++) {
+            flareSprites[fi].sprite.material.opacity = flareSprites[fi].baseOpacity * edgeFade;
+        }
         var ghostOffsets = [0.6, 0.4, 0.25];
         var ghostLerp = 0.12; // 平滑系数（越小越丝滑，越大越跟手）
         for (var gi = 0; gi < lensFlareSprites.length; gi++) {
@@ -1606,7 +1646,7 @@ function animate() {
                 ghostPrevNdc[gi].set(smoothX, smoothY);
                 _ghostPosVec.set(smoothX, smoothY, sunNdc.z).unproject(camera);
                 lensFlareSprites[gi].position.copy(_ghostPosVec);
-                lensFlareSprites[gi].visible = true;
+                lensFlareSprites[gi].visible = inFront && edgeFade > 0.01;
             } else {
                 lensFlareSprites[gi].visible = false;
                 ghostPrevNdc[gi].set(999, 999); // 离开视野时重置，下次进入不插值
@@ -1746,11 +1786,21 @@ window.SSG = {
         setSpeed: function(mult) {
             var value = Number(mult);
             if (!isFinite(value)) value = 1;
-            timeState.speed = clampNum(value, 0.05, 20);
+            var mag = clampNum(Math.abs(value), 0.05, 20);
+            timeState.speed = value < 0 ? -mag : mag;
             dispatchTimeState();
         },
+        toggleReverse: function() {
+            timeState.speed = -timeState.speed;
+            dispatchTimeState();
+            return timeState.speed;
+        },
         getState: function() {
-            return { paused: timeState.paused, speed: timeState.speed };
+            return {
+                paused: timeState.paused,
+                speed: timeState.speed,
+                simDays: getSimDays()
+            };
         }
     },
     camera: {

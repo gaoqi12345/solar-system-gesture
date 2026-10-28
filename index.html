@@ -28,13 +28,15 @@
         <p>按 <b>F</b> 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转</p>
         <p>手势控制：<b>食指</b>前进 | <b>握拳</b>后退 | <b>张开</b>旋转 | <b>比V</b>行星信息 | <b>双手</b>缩放</p>
         <p class="scale-hint">比例：<b>示意</b> / <b>真实</b>（控制条切换）</p>
-        <p class="shortcut-hint">空格 暂停/继续 | [ ] 减速/加速 | R 回到太阳 | G 手势开关</p>
+        <p class="shortcut-hint">空格 暂停/继续 | [ ] 减速/加速 | X 倒放 | R 回到太阳 | G 手势开关</p>
         <div id="fps">FPS: --</div>
     </div>
 
     <!-- 时间、速度与手势控制 -->
     <div id="controls" class="glass-control-bar" aria-label="场景控制">
         <button id="time-pause" type="button" aria-pressed="false">⏸ 暂停</button>
+        <button id="time-reverse" type="button" aria-pressed="false">⏪ 倒放</button>
+        <span id="sim-date" title="模拟日期（1× 时 1000 秒 = 1 地球年）">2026-01-01</span>
         <div id="time-speed" class="speed-group" role="group" aria-label="时间速度">
             <span class="control-caption">速度</span>
             <button type="button" data-speed="0.25">0.25×</button>
