@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = [
-    'main.js', 'gesture.js', 'gesture-core.js', 'ui.js',
+    'main.js', 'gesture.js', 'gesture-core.js', 'ui.js', 'i18n.js',
     'tools/smoke.mjs', 'tools/shots.mjs', 'tools/preview.mjs', 'tools/serve.mjs', 'tools/check.mjs', 'tools/lib/harness.mjs'
 ];
 

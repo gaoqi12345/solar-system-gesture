@@ -37,6 +37,19 @@
         try { button.blur(); } catch (error) { /* no-op */ }
     }
 
+    function translate(key, fallback, vars) {
+        try {
+            var i18n = window.SSG_I18N;
+            if (i18n && typeof i18n.t === 'function') return i18n.t(key, vars);
+        } catch (error) {
+            // Use the original Chinese copy when i18n is not available.
+        }
+        if (!vars) return fallback;
+        return fallback.replace(/\{(\w+)\}/g, function (match, name) {
+            return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+        });
+    }
+
     function getTimeApi() {
         try {
             var ssg = window.SSG;
@@ -52,6 +65,7 @@
     var speedGroup = get('time-speed');
     var scaleGroup = get('scale-toggle');
     var gestureButton = get('gesture-toggle');
+    var langButton = get('lang-toggle');
     var controls = get('controls');
     var loading = get('loading');
     var loadingBar = get('loading-bar');
@@ -67,6 +81,9 @@
     var gestureHudConfText = get('gesture-hud-conf-text');
     var gestureStatus = get('gesture-status');
     var planetInfo = get('planet-info');
+    var lastTimeState = null;
+    var lastGestureEnabled = false;
+    var loadingState = null;
 
     function setGestureStatusVisibility(hidden) {
         if (!gestureStatus || !gestureStatus.style) return;
@@ -106,7 +123,7 @@
             var state = null;
             try { state = window.gestureState || null; } catch (error) { state = null; }
             var icon = '⏳';
-            var label = '手势未就绪';
+            var label = translate('hud.notReady', '手势未就绪');
             var dim = true;
             var confidence = 0;
             var actualGesture = false;
@@ -127,37 +144,39 @@
 
                 if (disabled) {
                     icon = '⏸';
-                    label = '手势已关闭';
+                    label = translate('hud.off', '手势已关闭');
                 } else {
                     var hands = Number(state.hands);
                     if (hands === 0) {
                         icon = '🖐️';
-                        label = '未检测到手';
+                        label = translate('hud.noHands', '未检测到手');
                         actualGesture = running;
                     } else if (hands === 2) {
                         icon = '🖐️🖐️';
                         // 手机上的摄像头面板更窄，使用等义短句避免挤压置信度读数。
-                        label = useCompactTwoHandLabel() ? '双手缩放·调速' : '双手缩放 / 旋转调速';
+                        label = useCompactTwoHandLabel()
+                            ? translate('hud.twoHandsShort', '双手缩放·调速')
+                            : translate('hud.twoHands', '双手缩放 / 旋转调速');
                         dim = false;
                         actualGesture = running;
                     } else if (hands === 1) {
                         var type = state.gestureType;
                         var gestureLabels = {
-                            point: ['☝️', '前进'],
-                            fist: ['✊', '后退'],
-                            open: ['🖐️', '旋转'],
-                            two: ['✌️', '查看信息'],
-                            pinch: ['👌', '选择行星'],
-                            thumbsUp: ['👍', '重置视图']
+                            point: ['☝️', translate('hud.forward', '前进')],
+                            fist: ['✊', translate('hud.back', '后退')],
+                            open: ['🖐️', translate('hud.rotate', '旋转')],
+                            two: ['✌️', translate('hud.info', '查看信息')],
+                            pinch: ['👌', translate('hud.select', '选择行星')],
+                            thumbsUp: ['👍', translate('hud.reset', '重置视图')]
                         };
                         var mapped = gestureLabels[type];
                         icon = mapped ? mapped[0] : '❔';
-                        label = mapped ? mapped[1] : '识别中';
+                        label = mapped ? mapped[1] : translate('hud.recognizing', '识别中');
                         dim = false;
                         actualGesture = running;
                     } else {
                         icon = '❔';
-                        label = '识别中';
+                        label = translate('hud.recognizing', '识别中');
                     }
                 }
 
@@ -171,8 +190,8 @@
             if (gestureHudConfText) {
                 gestureHudConfText.textContent = confidence > 0 ? Math.round(confidence * 100) + '%' : '--';
             }
-            if (gestureHudConf && !gestureHudConf.getAttribute('title')) {
-                gestureHudConf.setAttribute('title', '手势置信度');
+            if (gestureHudConf) {
+                gestureHudConf.setAttribute('title', translate('hud.confidence', '手势置信度'));
             }
             setGestureStatusVisibility(actualGesture && !debugMode);
             if (gestureHud.classList) {
@@ -186,15 +205,19 @@
 
     function updateTimeState(detail) {
         if (!detail || typeof detail !== 'object') return;
+        lastTimeState = detail;
         var paused = detail.paused === true;
         var speed = Number(detail.speed);
 
         if (pauseButton) {
-            pauseButton.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+            pauseButton.textContent = paused
+                ? translate('controls.resume', '▶ 继续')
+                : translate('controls.pause', '⏸ 暂停');
             pauseButton.setAttribute('aria-pressed', paused ? 'true' : 'false');
         }
 
         if (reverseButton) {
+            reverseButton.textContent = translate('controls.reverse', '⏪ 倒放');
             var reversing = isFinite(speed) && speed < 0;
             if (reverseButton.classList) {
                 if (reversing) reverseButton.classList.add('is-active');
@@ -340,9 +363,13 @@
     }
 
     function updateGestureState(detail) {
-        if (!detail || typeof detail !== 'object' || !gestureButton) return;
+        if (!detail || typeof detail !== 'object') return;
         var enabled = detail.enabled === true;
-        gestureButton.textContent = enabled ? '关闭手势' : '启用手势';
+        lastGestureEnabled = enabled;
+        if (!gestureButton) return;
+        gestureButton.textContent = enabled
+            ? translate('controls.gestureOff', '关闭手势')
+            : translate('controls.gestureOn', '启用手势');
         gestureButton.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         // A URL opt-out is not a lock: the user can explicitly enable it.
         gestureButton.disabled = false;
@@ -401,14 +428,19 @@
         var total = Number(detail.total);
         if (!isFinite(loaded) || !isFinite(total) || total <= 0) return;
         var progress = Math.max(0, Math.min(100, loaded / total * 100));
+        loadingState = { loaded: loaded, total: total, done: false };
         loadingBar.style.width = progress + '%';
-        loadingText.textContent = '加载资源 ' + loaded + '/' + total + '…';
+        loadingText.textContent = translate('loading.progress', '加载资源 {loaded}/{total}…', {
+            loaded: loaded,
+            total: total
+        });
         if (loading) loading.style.display = 'block';
     });
 
     on(window, 'ssg-load-done', function () {
+        loadingState = { done: true };
         if (loadingBar) loadingBar.style.width = '100%';
-        if (loadingText) loadingText.textContent = '完成';
+        if (loadingText) loadingText.textContent = translate('loading.done', '完成');
         if (loading) {
             loading.style.display = 'block';
             // 留出一小段确认反馈，再交还完整画面。
@@ -432,9 +464,53 @@
         }
     });
 
+    function updateLanguageButton() {
+        if (!langButton) return;
+        langButton.textContent = translate('controls.lang', 'EN');
+        langButton.setAttribute('title', translate('controls.langTitle', '切换语言 / Switch language'));
+    }
+
+    function refreshLanguageState() {
+        if (lastTimeState) updateTimeState(lastTimeState);
+        else {
+            readInitialTimeState();
+            if (!lastTimeState && pauseButton) {
+                updateTimeState({
+                    paused: pauseButton.getAttribute('aria-pressed') === 'true',
+                    speed: NaN
+                });
+            }
+        }
+        updateGestureState({ enabled: lastGestureEnabled });
+        updateLanguageButton();
+        if (loading && loading.style.display !== 'none' && loadingState && loadingText) {
+            loadingText.textContent = loadingState.done
+                ? translate('loading.done', '完成')
+                : translate('loading.progress', '加载资源 {loaded}/{total}…', loadingState);
+        }
+        updateGestureHud();
+    }
+
+    on(langButton, 'click', function (event) {
+        var button = event && event.currentTarget ? event.currentTarget : langButton;
+        try {
+            var i18n = window.SSG_I18N;
+            if (i18n && typeof i18n.setLang === 'function' && typeof i18n.otherLang === 'function') {
+                i18n.setLang(i18n.otherLang());
+            }
+        } catch (error) { /* no-op */ }
+        blurButton(button);
+    });
+
+    on(window, 'ssg-lang-state', function () {
+        refreshLanguageState();
+    });
+
     readInitialTimeState();
     readInitialScaleState();
+    updateGestureState({ enabled: lastGestureEnabled });
     updateGestureAvailability();
+    updateLanguageButton();
     updateGestureHud();
     try {
         window.setInterval(updateGestureHud, 100);

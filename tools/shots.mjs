@@ -27,6 +27,17 @@ const browser = await launchBrowser();
     await context.close();
 }
 
+// 英文界面（桌面，用于核对长文案布局）
+{
+    const { context, page } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
+    await page.goto(`${server.url}/?lang=en`, { waitUntil: 'load', timeout: 30000 });
+    await page.waitForTimeout(8000);
+    await page.click('#gesture-help-toggle').catch(() => { });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(OUTPUT, 'desktop-en.png') });
+    await context.close();
+}
+
 // 移动端
 {
     const { context, page } = await openPage(browser, { viewport: { width: 390, height: 844 } });

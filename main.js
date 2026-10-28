@@ -918,12 +918,13 @@ const PLANET_NAMES_CN = {
 };
 
 // 创建名称标签（Sprite + CanvasTexture，始终面向相机）
-function createLabel(name) {
-    var cn = PLANET_NAMES_CN[name] || name;
-    var canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 64;
+function planetDisplayName(name) {
+    return window.SSG_I18N.getLang() === 'zh' ? (PLANET_NAMES_CN[name] || name) : name;
+}
+
+function drawLabelText(canvas, text) {
     var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     // 文字阴影 + 白色文字
     ctx.font = 'bold 40px "Microsoft YaHei", Arial, sans-serif';
@@ -934,7 +935,15 @@ function createLabel(name) {
     ctx.shadowOffsetX = 2;
     ctx.shadowOffsetY = 2;
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(cn, 128, 32);
+    ctx.fillText(text, 128, 32);
+}
+
+function createLabel(name) {
+    var displayName = planetDisplayName(name);
+    var canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    drawLabelText(canvas, displayName);
 
     var texture = new THREE.CanvasTexture(canvas);
     texture.needsUpdate = true;
@@ -947,7 +956,20 @@ function createLabel(name) {
 
     var sprite = new THREE.Sprite(material);
     sprite.scale.set(18, 4.5, 1);
+    sprite.userData.canvas = canvas;
+    sprite.userData.text = displayName;
     return sprite;
+}
+
+function refreshPlanetLabels() {
+    planets.forEach(function(item) {
+        var label = item.label;
+        if (!label || !label.userData || !label.userData.canvas) return;
+        var displayName = planetDisplayName(item.data.name);
+        drawLabelText(label.userData.canvas, displayName);
+        label.material.map.needsUpdate = true;
+        label.userData.text = displayName;
+    });
 }
 
 // ========== 创建轨道线 ==========
@@ -1256,59 +1278,94 @@ function formatEarthTimes(radiusKm) {
 
 var planetInfoDetailsEl = document.getElementById('planet-info-details');
 var planetInfoCloseEl = document.getElementById('planet-info-close');
+var infoState = null;
+
+function t(key, vars) {
+    return window.SSG_I18N.t(key, vars);
+}
+
+function renderSunInfo() {
+    var diameter = (SUN_DATA.radiusKm * 2).toLocaleString();
+    planetInfoDetailsEl.innerHTML =
+        t('sun.intro') + '<br><br>' +
+        t('info.type') + ': ' + t('sun.type') + '<br>' +
+        t('sun.diameter') + ': ' + t('sun.diameterValue', { n: diameter }) + '<br>' +
+        t('sun.mass') + ': ' + SUN_DATA.massKg + ' ' + t('unit.kg') + '<br>' +
+        t('sun.temp') + ': ' + t('sun.tempValue') + '<br>' +
+        t('sun.age') + ': ' + t('sun.ageValue') + '<br>' +
+        t('sun.compare', { n: Math.round(SUN_DATA.radiusKm * 2 / 12742) });
+}
 
 function showPlanetInfo(data) {
+    infoState = data.name === 'Sun' ? { kind: 'sun' } : { kind: 'planet', data: data };
     if (!planetInfoEl) return;
-    planetInfoNameEl.textContent = PLANET_NAMES_CN[data.name] || data.name;
+    planetInfoNameEl.textContent = planetDisplayName(data.name);
     if (data.name === 'Sun') {
-        planetInfoDetailsEl.innerHTML =
-            SUN_DATA.intro + '<br><br>' +
-            '类型: ' + SUN_DATA.type + '<br>' +
-            '直径: ' + (SUN_DATA.radiusKm * 2).toLocaleString() + ' km<br>' +
-            '质量: ' + SUN_DATA.massKg + ' kg<br>' +
-            '表面温度: ' + SUN_DATA.surfaceTempC + ' °C<br>' +
-            '年龄: ' + SUN_DATA.ageY + '<br>' +
-            '直径约为地球的 ' + Math.round(SUN_DATA.radiusKm * 2 / 12742) + ' 倍，体积相当于约 130 万个地球';
+        renderSunInfo();
     } else {
         var info = PLANET_REAL_DATA[data.name];
         if (info) {
+            var typeKey = data.name === 'Jupiter' || data.name === 'Saturn'
+                ? 'type.gas'
+                : (data.name === 'Uranus' || data.name === 'Neptune' ? 'type.ice' : 'type.rocky');
+            var periodText = info.periodY < 1
+                ? Math.round(info.periodY * 365.25) + ' ' + t('unit.days')
+                : info.periodY + ' ' + t('unit.years');
+            var demoMoons = DEMO_MOONS.filter(function(moon) { return moon.parent === data.name; });
+            var demoMoonText = demoMoons.map(function(moon) {
+                return window.SSG_I18N.getLang() === 'zh' ? moon.nameCN : moon.name;
+            }).join(window.SSG_I18N.getLang() === 'zh' ? '、' : ', ');
+            var demoMoonNote = window.SSG_I18N.getLang() === 'zh'
+                ? '（' + t('info.exaggerated') + '）'
+                : ' (' + t('info.exaggerated') + ')';
             planetInfoDetailsEl.innerHTML =
-                '类型: ' + info.type + '<br>' +
-                '距太阳: ' + info.distAU + ' AU（' + (info.distAU * 149597870.7).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' km）<br>' +
-                '公转周期: ' + (info.periodY < 1 ? Math.round(info.periodY * 365.25) + ' 天' : info.periodY + ' 地球年') + '<br>' +
-                '赤道半径: ' + info.radiusKm.toLocaleString() + ' km<br>' +
-                '质量: ' + info.massKg + ' kg<br>' +
-                '已知卫星: ' + info.moons + ' 颗<br>' +
-                (DEMO_MOON_NAMES[data.name] ? '演示卫星: ' + DEMO_MOON_NAMES[data.name].join('、') + '（尺寸与轨道已放大以便观察）<br>' : '') +
-                '相当于 ' + formatEarthTimes(info.radiusKm) + ' 个地球大小';
+                t('info.type') + ': ' + t(typeKey) + '<br>' +
+                t('info.distance') + ': ' + info.distAU + ' AU（' + (info.distAU * 149597870.7).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' ' + t('unit.km') + '）<br>' +
+                t('info.period') + ': ' + periodText + '<br>' +
+                t('info.radius') + ': ' + info.radiusKm.toLocaleString() + ' ' + t('unit.km') + '<br>' +
+                t('info.mass') + ': ' + info.massKg + ' ' + t('unit.kg') + '<br>' +
+                t('info.moons') + ': ' + info.moons + '<br>' +
+                (demoMoons.length ? t('info.demoMoons') + ': ' + demoMoonText + demoMoonNote + '<br>' : '') +
+                t('info.sizeEarths', { n: formatEarthTimes(info.radiusKm) });
         } else {
             planetInfoDetailsEl.innerHTML =
-                '距太阳: ' + data.distance + ' 单位<br>' +
-                '公转周期: ' + data.period + ' 年<br>' +
-                '半径: ' + data.size + ' 单位';
+                t('info.distance') + ': ' + data.distance + ' ' + t('unit.km') + '<br>' +
+                t('info.period') + ': ' + data.period + ' ' + t('unit.years') + '<br>' +
+                t('info.radius') + ': ' + data.size + ' ' + t('unit.km');
         }
     }
     planetInfoEl.style.display = 'block';
 }
 
 function showMoonInfo(moonMeta) {
+    infoState = { kind: 'moon', meta: moonMeta };
     if (!planetInfoEl) return;
-    planetInfoNameEl.textContent = moonMeta.name;
-    var parentName = PLANET_NAMES_CN[moonMeta.parent] || moonMeta.parent;
+    var lang = window.SSG_I18N.getLang();
+    planetInfoNameEl.textContent = lang === 'zh' ? moonMeta.name : moonMeta.nameEN;
+    var parentName = planetDisplayName(moonMeta.parent);
     var periodText = moonMeta.periodDays < 2
-        ? (moonMeta.periodDays * 24).toFixed(1) + ' 小时'
-        : moonMeta.periodDays + ' 天';
+        ? (moonMeta.periodDays * 24).toFixed(1) + ' ' + t('unit.hours')
+        : moonMeta.periodDays + ' ' + t('unit.days');
     planetInfoDetailsEl.innerHTML =
-        '类型: 卫星（' + parentName + '）<br>' +
-        '赤道半径: ' + moonMeta.radiusKm.toLocaleString() + ' km<br>' +
-        '公转周期: ' + periodText + '<br>' +
-        '备注: 尺寸与轨道已放大以便观察';
+        t('info.moonOf', { parent: parentName }) + '<br>' +
+        t('info.radius') + ': ' + moonMeta.radiusKm.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') + ' ' + t('unit.km') + '<br>' +
+        t('info.period') + ': ' + periodText + '<br>' +
+        t('info.note') + ': ' + t('info.exaggerated');
     planetInfoEl.style.display = 'block';
 }
 
 function hidePlanetInfo() {
+    infoState = null;
     if (planetInfoEl) planetInfoEl.style.display = 'none';
 }
+
+window.addEventListener('ssg-lang-state', function() {
+    refreshPlanetLabels();
+    if (!infoState || !planetInfoEl || planetInfoEl.style.display === 'none') return;
+    if (infoState.kind === 'sun') showPlanetInfo(SUN_DATA);
+    else if (infoState.kind === 'planet') showPlanetInfo(infoState.data);
+    else if (infoState.kind === 'moon') showMoonInfo(infoState.meta);
+});
 
 // ========== V 手势：显示相机前方最近行星信息 ==========
 var gestureInfoShown = false; // 面板是否由 V 手势显示（松手/切换手势时立即隐藏）

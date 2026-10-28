@@ -171,6 +171,13 @@ body.has-planet-info #info {
     box-shadow: 0 0 16px rgba(255, 189, 92, 0.14);
 }
 
+/* 语言开关是次级动作：窄而稳定，不抢占主控的视觉重量。 */
+#lang-toggle {
+    flex: 0 0 46px;
+    padding-right: 6px;
+    padding-left: 6px;
+}
+
 /* 倒放沿用时间控制的暖色玻璃反馈，以青绿边缘轻点出方向变化。 */
 #time-reverse.is-active {
     border-color: rgba(151, 222, 202, 0.62);
@@ -251,7 +258,7 @@ body.has-planet-info #info {
     display: grid;
     grid-template-columns: repeat(2, minmax(90px, 1fr));
     gap: 7px 13px;
-    width: 260px;
+    width: 280px;
     margin-top: 7px;
     padding: 12px;
     border: 1px solid rgba(177, 207, 255, 0.2);
@@ -278,7 +285,21 @@ body.has-planet-info #info {
 .gesture-help-list .gesture-help-wide {
     grid-column: 1 / -1;
     font-size: 10px;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: normal;
+}
+
+/* 长说明在 emoji 后占据整行剩余宽度，可在词间或斜杠附近自然换行。 */
+.gesture-help-list .gesture-help-wide span:last-child {
+    min-width: 0;
+}
+
+/* 英文说明可能比中文更宽；在中等桌面宽度为右上速查卡预留安全间隙。 */
+@media (min-width: 769px) and (max-width: 1100px) {
+    #info,
+    #planet-info {
+        max-width: calc(100vw - 340px);
+    }
 }
 
 @media (max-width: 768px) {
@@ -359,8 +380,15 @@ body.has-planet-info #info {
 
     #time-pause,
     #time-reverse,
-    #gesture-toggle {
+    #gesture-toggle,
+    #lang-toggle {
         flex: 0 1 auto;
+    }
+
+    #lang-toggle {
+        flex-basis: 40px;
+        padding-right: 4px;
+        padding-left: 4px;
     }
 
     #controls button {

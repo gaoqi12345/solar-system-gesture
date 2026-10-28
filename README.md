@@ -2,6 +2,8 @@
 
 基于 Three.js 和 MediaPipe 的交互式太阳系 3D 可视化项目，支持手势控制和传统键鼠操作。
 
+> **English**: An interactive solar system built with Three.js and MediaPipe hand tracking — gesture and mouse/keyboard controls, time reversal with a simulated date, schematic/real scale modes, and 9 demo moons. UI supports 中文 / English (`?lang=en`), zero build step.
+
 ![solar-system-gesture](https://img.shields.io/badge/Three.js-black?style=flat&logo=three.js&logoColor=white)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-4285F4?style=flat&logo=google&logoColor=white)
 
@@ -38,6 +40,7 @@
 - **比例切换**：控制条可切换「示意 / 真实」——真实档按 `10×(半径/地球半径)^0.42` 缩放体积、`70×√AU` 压缩轨道（水星 43.5 → 海王星 383.9），切换时平滑过渡并同步相机取景范围
 - **选中指示**：自动取景的太阳/行星带青色高亮环，摄像头面板内实时显示当前手势与置信度
 - **无障碍**：遵循系统「减少动态效果」（相机过渡改为瞬时、关闭装饰性脉动、UI 过渡关闭）；移动端适配刘海屏安全区（`safe-area-inset`）
+- **国际化**：中文 / English 界面（控制条「EN / 中文」切换、`?lang=en|zh`、选择记忆到 localStorage）；覆盖静态文案、手势 HUD 与状态、行星/卫星信息面板、行星标签重绘
 - **丰富的视觉效果**：
   - 太阳多层日晕和镜头光晕（出屏前边缘平滑淡出）
   - 行星自转和公转动画
@@ -91,6 +94,7 @@ solar-system-gesture/
 ├── gesture.js              # 手势识别模块（MediaPipe 取样 + 状态输出）
 ├── gesture-core.js         # 手势纯逻辑（滤波/判定/稳定器，可在 Node 下直接单测）
 ├── ui.js                   # UI 装配（控制条/加载进度/手势开关/HUD，不含渲染逻辑）
+├── i18n.js                 # 国际化字典与 SSG_I18N（t/setLang/applyStatic + ssg-lang-state 事件）
 ├── style.css               # 样式文件
 ├── assets/
 │   └── preview.png         # README 头图 / og:image 预览图
@@ -155,6 +159,7 @@ solar-system-gesture/
 | `nogesture` | - | `1` 完全禁用手势（不请求摄像头，纯键鼠浏览） |
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
 | `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
+| `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 
@@ -216,7 +221,8 @@ npm run preview      # 重新生成 assets/preview.png（README 头图）
 - 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium；
 - 冒烟脚本自带静态服务器与**假摄像头**（`--use-fake-device-for-media-stream`），不会调用真实摄像头，也不需要 GPU；
 - 覆盖的关键行为都与实现契约绑定：暂停后公转速率 0、2× 精确翻倍、`focusByName` 收敛到"半径×5"、手势开关释放摄像头轨道、比例档尺寸/距离、卫星数量/轨道保序/周期、模拟日期推进速率、新手势（竖拇指/滑动/双手旋转）、点击卫星命中、后台 60 秒释放与自动重连等；
-- 移动端触屏另有专门断言：`touch-action` 禁用、`pointer: coarse` 下按钮热区 ≥40px、真实触摸拖拽可旋转相机、触摸关闭信息面板。
+- 移动端触屏另有专门断言：`touch-action` 禁用、`pointer: coarse` 下按钮热区 ≥40px、真实触摸拖拽可旋转相机、触摸关闭信息面板；
+- 国际化断言：`?lang=en` 下标题/按钮/面板/行星标签/手势状态全英文、无字典键泄漏，切回中文后面板与标签同步。
 
 
 ## 行星数据

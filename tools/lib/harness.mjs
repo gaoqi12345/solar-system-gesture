@@ -74,8 +74,12 @@ export async function launchBrowser() {
 export async function openPage(browser, { viewport = { width: 1280, height: 720 } } = {}) {
     const context = await browser.newContext({ permissions: ['camera'], viewport });
     await context.addInitScript(() => {
+        // 冒烟脚本默认中文：避免无头环境 navigator.language=en-US 影响既有中文断言（?lang= 仍然优先）
+        try {
+            if (!localStorage.getItem('ssg-lang')) localStorage.setItem('ssg-lang', 'zh');
+        } catch (error) { /* 忽略 */ }
         window.__ssgEvents = [];
-        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state'];
+        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state', 'ssg-lang-state'];
         for (const name of names) {
             window.addEventListener(name, (event) => window.__ssgEvents.push({ type: name, detail: event.detail }));
         }
@@ -157,7 +161,14 @@ export function readState(page) {
                 visible: d.flareGhosts[0].visible
             } : null,
             dateText: document.getElementById('sim-date')?.textContent ?? null,
+            dateTitle: document.getElementById('sim-date')?.getAttribute('title') ?? null,
             reverseActive: document.getElementById('time-reverse')?.classList.contains('is-active') ?? null,
+            lang: document.documentElement.lang,
+            langButton: document.getElementById('lang-toggle')?.textContent ?? null,
+            pauseText: document.getElementById('time-pause')?.textContent ?? null,
+            infoTitle: document.getElementById('info')?.querySelector('h2')?.textContent ?? null,
+            panelDetails: document.getElementById('planet-info-details')?.textContent ?? null,
+            labelText: d?.planets?.[2]?.label?.userData?.text ?? null,
             ringVisible: ring ? ring.visible : null,
             els: {
                 controls: !!byId('controls'), toggle: !!byId('gesture-toggle'), pause: !!byId('time-pause'),

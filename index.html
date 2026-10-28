@@ -12,33 +12,33 @@
     <meta property="og:url" content="https://gaoqi12345.github.io/solar-system-gesture/">
     <meta property="og:image" content="assets/preview.png">
     <meta name="twitter:card" content="summary_large_image">
-    <title>太阳系手势控制</title>
+    <title data-i18n="app.title">太阳系手势控制</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="loading" role="status" aria-live="polite">
-        <span class="loading-label">太阳系 · 正在准备</span>
+        <span class="loading-label" data-i18n="loading.preparing">太阳系 · 正在准备</span>
         <div class="loading-track" aria-hidden="true"><div id="loading-bar"></div></div>
-        <span id="loading-text">加载资源…</span>
+        <span id="loading-text" data-i18n="loading.text">加载资源…</span>
     </div>
     <div id="container"></div>
     <div id="info">
-        <h2>太阳系</h2>
-        <p>浏览模式：左键旋转 | 滚轮前进/后退 | 右键平移 | 点击行星聚焦 | 双击回到太阳</p>
-        <p>按 <b>F</b> 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转</p>
-        <p>手势：食指前进 | 握拳后退 | 张开旋转 | 比V信息 | 双手缩放·旋转调速 | 👍重置 | 滑动切换行星</p>
-        <p class="scale-hint">比例：<b>示意</b> / <b>真实</b>（控制条切换）</p>
-        <p class="shortcut-hint">空格 暂停/继续 | [ ] 减速/加速 | X 倒放 | R 回到太阳 | G 手势开关</p>
+        <h2 data-i18n="info.title">太阳系</h2>
+        <p data-i18n="info.orbit">浏览模式：左键旋转 | 滚轮前进/后退 | 右键平移 | 点击行星聚焦 | 双击回到太阳</p>
+        <p data-i18n="info.fly">按 F 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转</p>
+        <p data-i18n="info.gestures">手势：食指前进 | 握拳后退 | 张开旋转 | 比V信息 | 双手缩放·旋转调速 | 👍重置 | 滑动切换行星</p>
+        <p class="scale-hint" data-i18n-html="info.scale"></p>
+        <p class="shortcut-hint" data-i18n="info.shortcuts">空格 暂停/继续 | [ ] 减速/加速 | X 倒放 | R 回到太阳 | G 手势开关</p>
         <div id="fps">FPS: --</div>
     </div>
 
     <!-- 时间、速度与手势控制 -->
     <div id="controls" class="glass-control-bar" aria-label="场景控制">
         <button id="time-pause" type="button" aria-pressed="false">⏸ 暂停</button>
-        <button id="time-reverse" type="button" aria-pressed="false">⏪ 倒放</button>
-        <span id="sim-date" title="模拟日期（1× 时 1000 秒 = 1 地球年）">2026-01-01</span>
+        <button id="time-reverse" type="button" aria-pressed="false" data-i18n="controls.reverse">⏪ 倒放</button>
+        <span id="sim-date" title="模拟日期（1× 时 1000 秒 = 1 地球年）" data-i18n-title="date.title">2026-01-01</span>
         <div id="time-speed" class="speed-group" role="group" aria-label="时间速度">
-            <span class="control-caption">速度</span>
+            <span class="control-caption" data-i18n="controls.speed">速度</span>
             <button type="button" data-speed="0.25">0.25×</button>
             <button type="button" data-speed="0.5">0.5×</button>
             <button type="button" data-speed="1">1×</button>
@@ -46,25 +46,26 @@
             <button type="button" data-speed="5">5×</button>
         </div>
         <div id="scale-toggle" class="scale-group" role="group" aria-label="行星比例">
-            <span class="control-caption">比例</span>
-            <button type="button" data-scale="stylized" class="is-active" aria-pressed="true">示意</button>
-            <button type="button" data-scale="real" aria-pressed="false">真实</button>
+            <span class="control-caption" data-i18n="controls.scale">比例</span>
+            <button type="button" data-scale="stylized" class="is-active" aria-pressed="true" data-i18n="controls.scaleSchematic">示意</button>
+            <button type="button" data-scale="real" aria-pressed="false" data-i18n="controls.scaleReal">真实</button>
         </div>
         <button id="gesture-toggle" type="button" aria-pressed="false">启用手势</button>
+        <button id="lang-toggle" type="button">EN</button>
     </div>
 
     <!-- 默认只占一个角标，避免遮挡场景面板 -->
     <aside id="gesture-help" class="gesture-help is-collapsed">
-        <button id="gesture-help-toggle" type="button" aria-expanded="false" aria-controls="gesture-help-list">手势速查</button>
+        <button id="gesture-help-toggle" type="button" aria-expanded="false" aria-controls="gesture-help-list" data-i18n="help.toggle">手势速查</button>
         <div id="gesture-help-list" class="gesture-help-list" hidden>
-            <div><span>☝️</span> 前进</div>
-            <div><span>✊</span> 后退</div>
-            <div><span>🖐️</span> 旋转</div>
-            <div><span>✌️</span> 信息</div>
-            <div><span>👌</span> 捏合选择</div>
-            <div class="gesture-help-wide"><span>🖐️🖐️</span> 缩放 / 旋转调速</div>
-            <div><span>👍</span> 重置视图</div>
-            <div class="gesture-help-wide"><span>🔄</span> 滑动切换行星（指出/握拳时左右滑）</div>
+            <div><span>☝️</span><span data-i18n="help.forward">前进</span></div>
+            <div><span>✊</span><span data-i18n="help.back">后退</span></div>
+            <div><span>🖐️</span><span data-i18n="help.rotate">旋转</span></div>
+            <div><span>✌️</span><span data-i18n="help.info">信息</span></div>
+            <div><span>👌</span><span data-i18n="help.pinch">捏合选择</span></div>
+            <div class="gesture-help-wide"><span>🖐️🖐️</span><span data-i18n="help.twoHands">缩放 / 旋转调速</span></div>
+            <div><span>👍</span><span data-i18n="help.reset">重置视图</span></div>
+            <div class="gesture-help-wide"><span>🔄</span><span data-i18n="help.swipe">滑动切换行星（指出/握拳时左右滑）</span></div>
         </div>
     </aside>
 
@@ -72,7 +73,7 @@
     <div id="planet-info" style="display:none;">
         <h3 id="planet-info-name"></h3>
         <div id="planet-info-details"></div>
-        <button id="planet-info-close">关闭</button>
+        <button id="planet-info-close" data-i18n="planetinfo.close">关闭</button>
     </div>
 
     <!-- 摄像头手势面板 -->
@@ -85,12 +86,13 @@
             <span id="gesture-hud-conf" title="手势置信度" aria-hidden="true"><span id="gesture-hud-conf-fill"></span></span>
             <span id="gesture-hud-conf-text" aria-label="手势置信度">--</span>
         </div>
-        <div id="gesture-status">手势：加载中...</div>
+        <div id="gesture-status" data-i18n="gesture.loading">手势：加载中...</div>
     </div>
 
     <script src="./vendor/three/three.min.js"></script>
     <script src="./vendor/three/OrbitControls.js"></script>
     <script src="./vendor/three/FlyControls.js"></script>
+    <script src="i18n.js"></script>
     <script src="main.js"></script>
     <script src="ui.js"></script>
     <script type="module" src="gesture.js"></script>

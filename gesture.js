@@ -85,6 +85,8 @@ let lastDetectAt = 0;
 let lastSampleAt = null;
 let consecutiveErrors = 0;
 let lastStatus = '';
+let lastStatusKey = null;
+let lastStatusVars = null;
 let confirmedHands = 0;
 let pendingHands = 0;
 let pendingHandsCount = 0;
@@ -101,32 +103,39 @@ const pairMatcher = new Core.PairMatcher();
 const swipeDetector = new Core.SwipeDetector();
 const dialDetector = new Core.DialDetector();
 
-function updateStatus(text) {
+function setStatus(key, vars) {
+    lastStatusKey = key;
+    lastStatusVars = vars || null;
     if (!statusEl) return;
+    const text = window.SSG_I18N.t(key, vars);
     if (!debugMode && text === lastStatus) return;
     lastStatus = text;
     statusEl.textContent = text;
 }
 
+window.addEventListener('ssg-lang-state', function() {
+    if (lastStatusKey) setStatus(lastStatusKey, lastStatusVars);
+});
+
 // 把常见摄像头/模型错误翻译成可操作的提示（便于用户自行排查）
 function describeCameraError(error) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return '需要 HTTPS 或 localhost 才能使用摄像头';
+        return 'gesture.errorHttps';
     }
     const name = error && error.name ? error.name : '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        return '摄像头权限被拒绝（浏览器地址栏 → 站点设置中允许）';
+        return 'gesture.errorPermission';
     }
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        return '未找到摄像头设备';
+        return 'gesture.errorNotFound';
     }
     if (name === 'NotReadableError' || name === 'TrackStartError') {
-        return '摄像头被其他应用占用';
+        return 'gesture.errorBusy';
     }
     if (name === 'OverconstrainedError') {
-        return '摄像头不支持所需分辨率';
+        return 'gesture.errorResolution';
     }
-    return '摄像头/模型加载失败';
+    return 'gesture.errorGeneric';
 }
 
 function dispatchGestureState(reason) {
@@ -235,14 +244,14 @@ function averageConfidence(handedness, count) {
 }
 
 function statusFor(type, hands) {
-    if (hands === 2) return '双手 → 缩放';
-    if (type === 'point') return '单手指向 → 前进';
-    if (type === 'fist') return '单手握拳 → 后退';
-    if (type === 'thumbsUp') return '👍 重置视图';
-    if (type === 'open') return '单手张开 → 旋转';
-    if (type === 'two') return 'V 手势 → 查看附近星球';
-    if (type === 'pinch') return '单手捏合';
-    return '手势未识别';
+    if (hands === 2) return 'gesture.twoHands';
+    if (type === 'point') return 'gesture.point';
+    if (type === 'fist') return 'gesture.fist';
+    if (type === 'thumbsUp') return 'gesture.thumbsUp';
+    if (type === 'open') return 'gesture.open';
+    if (type === 'two') return 'gesture.two';
+    if (type === 'pinch') return 'gesture.pinch';
+    return 'gesture.unknown';
 }
 
 function resetOutputForNoHand(st) {
@@ -263,7 +272,7 @@ function resetOutputForNoHand(st) {
     confirmedHands = 0;
     pendingHands = 0;
     pendingHandsCount = 0;
-    updateStatus('未检测到手');
+    setStatus('gesture.noHands');
 }
 
 function updateHandCount(rawCount) {
@@ -398,9 +407,9 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
     }
     st.debug = debugMode ? { curls, ratios, rawX, rawY } : null;
     if (debugMode) {
-        updateStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
+        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
     } else {
-        updateStatus(statusFor(st.gestureType, count));
+        setStatus(statusFor(st.gestureType, count));
     }
 }
 
@@ -480,7 +489,7 @@ function detectFrame() {
         adaptInterval();
     } catch (error) {
         consecutiveErrors++;
-        if (consecutiveErrors > 30) updateStatus('手势检测连续失败');
+        if (consecutiveErrors > 30) setStatus('gesture.detectionFailing');
     }
 }
 
@@ -550,9 +559,9 @@ async function enableGesture(reason = 'user') {
         let stream = null;
         try {
             if (!navigator.mediaDevices?.getUserMedia) {
-                throw new Error('需要 HTTPS 或 localhost 才能使用摄像头');
+                throw new Error('Camera access is unavailable');
             }
-            updateStatus('请求摄像头权限...');
+            setStatus('gesture.requesting');
             stream = await getCameraStream();
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
@@ -564,7 +573,7 @@ async function enableGesture(reason = 'user') {
             } catch (playError) {
                 console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
             }
-            updateStatus('加载手势模型...');
+            setStatus('gesture.loadingModel');
             await loadModel();
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
@@ -573,7 +582,7 @@ async function enableGesture(reason = 'user') {
             }
             running = true;
             window.gestureState.ready = true;
-            updateStatus('就绪');
+            setStatus('gesture.ready');
             scheduleDetection();
             dispatchGestureState(reason);
             return true;
@@ -586,7 +595,7 @@ async function enableGesture(reason = 'user') {
             }
             console.error('手势初始化失败:', error);
             stopCamera();
-            updateStatus(describeCameraError(error));
+            setStatus(describeCameraError(error));
             resetDisabledState();
             dispatchGestureState('error');
             return false;
@@ -615,7 +624,7 @@ function disableGesture(reason = 'user') {
     resetDisabledState();
     resetTracking();
     lastSampleAt = null;
-    updateStatus('手势已关闭');
+    setStatus('gesture.off');
     dispatchGestureState(reason);
 }
 
@@ -657,7 +666,7 @@ function resumeFromVisibility() {
     }
     if (!running || !pausedForVisibility) return;
     pausedForVisibility = false;
-    updateStatus('就绪');
+    setStatus('gesture.ready');
     scheduleDetection();
 }
 
@@ -685,13 +694,14 @@ window.ssgGesture = {
 
 function initGesture() {
     ensureElements();
+    setStatus('gesture.loading');
     if (!enabledByUrl) {
-        updateStatus('手势已禁用');
+        setStatus('gesture.disabled');
         dispatchGestureState('url');
         return;
     }
     if (storedPreference() === 'off') {
-        updateStatus('手势已关闭');
+        setStatus('gesture.off');
         dispatchGestureState('init');
         return;
     }

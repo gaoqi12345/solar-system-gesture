@@ -676,7 +676,52 @@ section('移动端触屏');
     }
 }
 
-// ---------- 18. 后台暂停/恢复 ----------
+// ---------- 18. i18n（英文界面 + 语言切换） ----------
+section('i18n');
+await runScenario('i18n', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    const en = await readState(page);
+    check('?lang=en 生效', en.lang === 'en', String(en.lang));
+    check('标题为英文', en.infoTitle === 'Solar System', String(en.infoTitle));
+    check('暂停按钮为英文', /Pause/.test(en.pauseText || ''), String(en.pauseText));
+    check('模拟日期 tooltip 为英文', /Simulated date/.test(en.dateTitle || ''), String(en.dateTitle));
+    check('行星标签重绘为英文', en.labelText === 'Earth', String(en.labelText));
+    check('手势状态为英文', /No hands/.test(en.status || ''), String(en.status));
+
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(2500);
+    const panel = await readState(page);
+    check('信息面板为英文', panel.planetInfo === 'Earth' && /Equatorial radius/.test(panel.panelDetails || ''),
+        `${panel.planetInfo} | ${(panel.panelDetails || '').slice(0, 30)}`);
+    check('无字典键泄漏', !/\b(info|gesture|hud|controls|unit)\.[a-zA-Z]/.test(panel.panelDetails || ''));
+
+    // 英文界面不应残留任何中文（语言按钮本身显示“中文”属预期，排除）
+    const cjkLeak = await page.evaluate(() => {
+        const leaks = [];
+        ['info', 'controls', 'gesture-help', 'gesture-panel'].forEach((id) => {
+            const element = document.getElementById(id);
+            if (!element) return;
+            const clone = element.cloneNode(true);
+            const toggle = clone.querySelector('#lang-toggle');
+            if (toggle) toggle.remove();
+            const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+            const match = text.match(/[\u4e00-\u9fff][^|]*/);
+            if (match) leaks.push(`${id}: ${match[0].slice(0, 24)}`);
+        });
+        return leaks;
+    });
+    check('英文界面无中文残留', cjkLeak.length === 0, cjkLeak.join(' | '));
+
+    await page.click('#lang-toggle');
+    await page.waitForTimeout(900);
+    const zh = await readState(page);
+    check('切回中文（标题/标签/面板同步）', zh.lang === 'zh-CN' && zh.infoTitle === '太阳系' && zh.labelText === '地球' && zh.planetInfo === '地球',
+        `${zh.lang} | ${zh.infoTitle} | ${zh.labelText} | ${zh.planetInfo}`);
+    check('语言按钮显示可切换语言', (zh.langButton || '').trim().length > 0, String(zh.langButton));
+    check('语言切换事件派发', zh.events.some((e) => e.type === 'ssg-lang-state'));
+}, '/?lang=en&debug=1');
+
+// ---------- 19. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
