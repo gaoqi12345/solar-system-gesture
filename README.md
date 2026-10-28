@@ -90,8 +90,20 @@ npx serve .
 ```
 solar-system-gesture/
 ├── index.html              # 入口页面
-├── main.js                 # 主程序（场景、行星、动画、手势→相机映射）
-├── gesture.js              # 手势识别模块（MediaPipe 取样 + 状态输出）
+├── main.js                 # 入口（场景初始化 + 调试钩子，约 90 行）
+├── js/                     # Three.js 场景与交互模块（ESM，单向依赖）
+│   ├── data.js             # 行星/卫星/太阳数据、纹理表、URL 配置
+│   ├── state.js            # 单一可变状态容器（场景对象/手势/时间/比例/画质/临时向量）
+│   ├── assets.js           # 纹理加载（LoadingManager + 进度事件）与上下文提示
+│   ├── labels.js           # 行星标签（Canvas 文字、i18n 重绘）
+│   ├── scene.js            # 太阳/行星/卫星/轨道/星空/光晕/高亮环/灯光
+│   ├── panels.js           # 行星/太阳/卫星信息面板（i18n）
+│   ├── focus.js            # 聚焦跟随、点击拾取、最近目标、行星切换
+│   ├── time.js             # 时间（暂停/倍速/倒放/模拟日期）与比例档
+│   ├── gesture-control.js  # 手势 → 相机/时间消费逻辑
+│   ├── animate.js          # 渲染循环（时间/FPS/画质/标签 LOD/光晕）
+│   ├── input.js            # 键盘快捷键、resize、上下文丢失、F/B 模式
+│   └── api.js              # window.SSG（time/camera/gesture/scale）
 ├── gesture-core.js         # 手势纯逻辑（滤波/判定/稳定器，可在 Node 下直接单测）
 ├── ui.js                   # UI 装配（控制条/加载进度/手势开关/HUD，不含渲染逻辑）
 ├── i18n.js                 # 国际化字典与 SSG_I18N（t/setLang/applyStatic + ssg-lang-state 事件）

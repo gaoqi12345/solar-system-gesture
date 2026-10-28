@@ -1,0 +1,156 @@
+import {state} from './state.js';
+import {CONFIG, clampNum, SUN_DATA} from './data.js';
+import {findNearestInFront, cyclePlanet, resetView} from './focus.js';
+import {showPlanetInfo, hidePlanetInfo} from './panels.js';
+import {stepTimeSpeed} from './time.js';
+function applyGestureControl(gs) {
+    if (gs.seq === state.gesture.lastSeq) return; // 同一检测样本不重复应用
+    state.gesture.lastSeq = gs.seq;
+
+    // 首次激活只对齐递增信号，避免启用手势时把历史事件重新触发
+    if (!state.gesture.signalsInited) {
+        state.gesture.lastSwipe = gs.swipe;
+        state.gesture.lastDial = gs.dial;
+        state.gesture.signalsInited = true;
+        state.gesture.prevType = gs.gestureType;
+        state.gesture.prevHands = gs.hands;
+        state.gesture.prevPinch = gs.pinchDistance || 0;
+        return;
+    }
+
+    var now = performance.now();
+    if (
+        gs.gestureType === 'thumbsUp' &&
+        state.gesture.prevType !== 'thumbsUp' &&
+        now - state.gesture.lastThumbsUp > 1500
+    ) {
+        resetView();
+        state.gesture.lastThumbsUp = now;
+    }
+
+    if (gs.swipe !== state.gesture.lastSwipe) {
+        cyclePlanet(gs.swipeDir === 'left' ? 1 : -1);
+        state.gesture.lastSwipe = gs.swipe;
+    }
+    if (gs.dial !== state.gesture.lastDial) {
+        stepTimeSpeed(gs.dialStep);
+        state.gesture.lastDial = gs.dial;
+    }
+
+    if (
+        gs.gestureType === 'pinch' &&
+        state.gesture.prevType !== 'pinch' &&
+        performance.now() - state.gesture.lastPinchSelect > 800
+    ) {
+        var pinchHit = findNearestInFront();
+        if (pinchHit && pinchHit.item) {
+            state.focusRef = pinchHit.item;
+            showPlanetInfo(pinchHit.item.data);
+        } else if (pinchHit && pinchHit.sun) {
+            state.focusRef = {sun: true};
+            showPlanetInfo(SUN_DATA);
+        } else {
+            hidePlanetInfo();
+        }
+        state.gesture.lastPinchSelect = performance.now();
+    }
+
+    // 手数变化：重置缩放基准，避免第二只手进入瞬间 ratio 爆炸
+    if (gs.hands !== state.gesture.prevHands) {
+        state.gesture.prevHands = gs.hands;
+        state.gesture.prevPinch = 0;
+    }
+
+    // 样本间隔（秒），clamp 防异常值
+    var sampleDt = Math.min(0.2, Math.max(0.01, (gs.dtMs || 33) / 1000));
+
+    if (gs.hands === 1) {
+        if (gs.gestureType === 'point') {
+            // 竖食指 → 前进
+            moveForward(sampleDt);
+        } else if (gs.gestureType === 'fist') {
+            // 握拳 → 后退
+            moveBackward(sampleDt);
+        } else if (gs.gestureType === 'open') {
+            // 张开 → 旋转（增量由 gesture.js 计算，边缘死区时忽略）
+            if (!gs.edge) {
+                rotateCamera(gs.deltaX, gs.deltaY);
+            }
+        } else if (gs.gestureType === 'two') {
+            // V 手势 → 显示相机前方最近行星信息（无相机动作，避免冲突）
+            showNearestPlanetInfo(performance.now());
+        }
+        // pinch / unknown → 无操作，避免误触
+    }
+    // 双手 → 缩放（掌心间距比值，逐样本限幅防跳变）
+    else if (gs.hands === 2) {
+        if (state.gesture.prevPinch > 0.05 && gs.pinchDistance > 0.05) {
+            var ratio = clampNum(gs.pinchDistance / state.gesture.prevPinch, CONFIG.zoomRatioMin, CONFIG.zoomRatioMax);
+            if (ratio !== 1) zoomCamera(ratio);
+        }
+        state.gesture.prevPinch = gs.pinchDistance;
+    }
+    state.gesture.prevType = gs.gestureType;
+}
+
+// 旋转：绕 state.gesture.targetLook 球坐标旋转（写入目标位置，由 animate lerp 平滑）
+function rotateCamera(dx, dy) {
+    if (!isFinite(dx) || !isFinite(dy)) return;
+    // 限幅：追踪跳变（换手/恢复）时防止一次性转过量
+    dx = clampNum(dx, -0.08, 0.08);
+    dy = clampNum(dy, -0.08, 0.08);
+    var target = state.gesture.targetLook;
+    var offset = state.tmp.offset.copy(state.gesture.targetPos).sub(target);
+    var radius = offset.length();
+    if (radius < 0.01) return;
+
+    var theta = Math.atan2(offset.x, offset.z);
+    var phi = Math.acos(Math.max(-1, Math.min(1, offset.y / radius)));
+
+    theta -= dx * CONFIG.rotSens; // 水平灵敏度（?sens= 可调）
+    phi -= dy * CONFIG.rotSens; // 垂直灵敏度
+    phi = Math.max(0.01, Math.min(Math.PI - 0.01, phi));
+
+    offset.x = radius * Math.sin(phi) * Math.sin(theta);
+    offset.y = radius * Math.cos(phi);
+    offset.z = radius * Math.sin(phi) * Math.cos(theta);
+
+    state.gesture.targetPos.copy(target).add(offset);
+}
+
+// 前进：沿视线方向移动（target 同步前进，写入目标位置）
+// dt：样本间隔（秒），速度按"单位/秒"计算，与帧率无关
+function moveForward(dt) {
+    state.camera.getWorldDirection(state.tmp.moveDir);
+    state.tmp.moveDir.multiplyScalar(CONFIG.moveSpeed * dt);
+    state.gesture.targetPos.add(state.tmp.moveDir);
+    state.gesture.targetLook.add(state.tmp.moveDir);
+}
+
+// 后退：沿视线反方向移动（target 同步后退，写入目标位置）
+function moveBackward(dt) {
+    state.camera.getWorldDirection(state.tmp.moveDir);
+    state.tmp.moveDir.multiplyScalar(-CONFIG.moveSpeed * dt);
+    state.gesture.targetPos.add(state.tmp.moveDir);
+    state.gesture.targetLook.add(state.tmp.moveDir);
+}
+
+// 缩放：改变相机到 target 的距离（写入目标位置）
+function zoomCamera(ratio) {
+    if (!isFinite(ratio) || ratio <= 0) return;
+    var target = state.gesture.targetLook;
+    var offset = state.tmp.offset.copy(state.gesture.targetPos).sub(target);
+    var newRadius = offset.length() / ratio;
+    newRadius = Math.max(1, Math.min(1500, newRadius));
+    offset.normalize().multiplyScalar(newRadius);
+    state.gesture.targetPos.copy(target).add(offset);
+}
+function gestureReset() {
+    state.gesture.lastSeq = -1;
+    state.gesture.prevHands = 0;
+    state.gesture.prevPinch = 0;
+    state.gesture.prevType = 'unknown';
+    state.gesture.signalsInited = false;
+    state.gesture.camInited = false;
+}
+export {applyGestureControl, gestureReset};
