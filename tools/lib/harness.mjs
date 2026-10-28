@@ -92,7 +92,22 @@ export async function openPage(browser, { viewport = { width: 1280, height: 720 
     });
     page.on('pageerror', (error) => logs.pageErrors.push(String(error)));
     page.on('requestfailed', (request) => logs.failed.push(`${request.url()} :: ${request.failure()?.errorText}`));
-    return { context, page, logs };
+    return {
+        context,
+        page,
+        logs,
+        // 关闭前显式停止摄像头轨道：连续多场景时避免假摄像头设备被上一个上下文占用
+        close: async () => {
+            try {
+                await page.evaluate(() => {
+                    const video = document.getElementById('gesture-video');
+                    const stream = video && video.srcObject;
+                    if (stream && stream.getTracks) stream.getTracks().forEach((track) => track.stop());
+                });
+            } catch (error) { /* 页面可能已关闭 */ }
+            await context.close();
+        }
+    };
 }
 
 // 读取页面关键状态（与 app 的 window.SSG / gestureState / __ssgDebug 契约一致）

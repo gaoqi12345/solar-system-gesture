@@ -18,38 +18,38 @@ const browser = await launchBrowser();
 
 // 桌面（展开手势速查）
 {
-    const { context, page } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
+    const { context, page, close } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
     await page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(8000);
     await page.click('#gesture-help-toggle').catch(() => { });
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(OUTPUT, 'desktop.png') });
-    await context.close();
+    await close();
 }
 
 // 英文界面（桌面，用于核对长文案布局）
 {
-    const { context, page } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
+    const { context, page, close } = await openPage(browser, { viewport: { width: 1440, height: 900 } });
     await page.goto(`${server.url}/?lang=en`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(8000);
     await page.click('#gesture-help-toggle').catch(() => { });
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(OUTPUT, 'desktop-en.png') });
-    await context.close();
+    await close();
 }
 
 // 移动端
 {
-    const { context, page } = await openPage(browser, { viewport: { width: 390, height: 844 } });
+    const { context, page, close } = await openPage(browser, { viewport: { width: 390, height: 844 } });
     await page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(8000);
     await page.screenshot({ path: path.join(OUTPUT, 'mobile.png') });
-    await context.close();
+    await close();
 }
 
 // 加载中（延迟两个纹理，捕获进度条中间态）
 {
-    const { context, page } = await openPage(browser);
+    const { context, page, close } = await openPage(browser);
     await context.route('**/textures/2k_neptune.jpg', async (route) => {
         await new Promise((resolve) => setTimeout(resolve, 9000));
         route.continue();
@@ -61,12 +61,12 @@ const browser = await launchBrowser();
     page.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 }).catch(() => { });
     await page.waitForTimeout(6000);
     await page.screenshot({ path: path.join(OUTPUT, 'loading.png') });
-    await context.close();
+    await close();
 }
 
 // 真实比例档（?scale=real）：自动拉远机位，直到最外轨道完整落入画面（NDC 自检）
 {
-    const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
+    const { context, page, close } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
     await page.goto(`${server.url}/?debug=1&scale=real`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(9000);
     // 文档图：隐藏调试模式下的状态栏（其内容已由手势 HUD 呈现）
@@ -98,12 +98,12 @@ const browser = await launchBrowser();
     console.log(`  真实档机位系数 ${fit.factor}（外轨半径 ${fit.outer.toFixed(1)}）`);
     await page.waitForTimeout(2500);
     await page.screenshot({ path: path.join(OUTPUT, 'scale-real.png') });
-    await context.close();
+    await close();
 }
 
 // 卫星特写（聚焦木星；清掉聚焦高亮环，并固定四颗卫星角位以便示意）
 {
-    const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
+    const { context, page, close } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
     await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
     await page.waitForTimeout(9000);
     await page.addStyleTag({ content: '#gesture-status { display: none !important; }' });
@@ -127,7 +127,7 @@ const browser = await launchBrowser();
     });
     await page.waitForTimeout(900);
     await page.screenshot({ path: path.join(OUTPUT, 'moons.png') });
-    await context.close();
+    await close();
 }
 
 await browser.close();

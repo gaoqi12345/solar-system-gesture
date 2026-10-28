@@ -114,7 +114,7 @@ solar-system-gesture/
 │   ├── 2k_earth_nightmap.jpg
 │   └── ...
 └── vendor/                 # 第三方库
-    ├── three/              # Three.js 3D 引擎
+    ├── three/              # Three.js r165（ESM + import map；addons/ 下为 OrbitControls/FlyControls）
     └── mediapipe/          # MediaPipe 手势识别
 ```
 
@@ -122,9 +122,9 @@ solar-system-gesture/
 
 | 技术 | 用途 |
 |------|------|
-| [Three.js](https://threejs.org/) | WebGL 3D 渲染引擎 |
+| [Three.js](https://threejs.org/) r165 | WebGL 3D 渲染引擎（ESM + import map，`decay:0` 点光源以匹配统一照明） |
 | [MediaPipe](https://ai.google.dev/edge/mediapipe) | 实时手势识别 |
-| GLSL Shaders | 日晕、大气层等视觉效果 |
+| GLSL Shaders | 日晕、大气层、土星环等视觉效果 |
 
 ## 手势控制说明
 

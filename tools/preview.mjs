@@ -10,7 +10,7 @@ const OUTPUT = path.join(ROOT, 'assets', 'preview.png');
 
 const server = await startServer();
 const browser = await launchBrowser();
-const { context, page } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
+const { context, page, close } = await openPage(browser, { viewport: { width: 1600, height: 1000 } });
 
 await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
 await page.waitForTimeout(9000);
@@ -22,7 +22,7 @@ await page.addStyleTag({
 await page.waitForTimeout(300);
 await page.screenshot({ path: OUTPUT, type: 'png' });
 
-await context.close();
+await close();
 await browser.close();
 await server.close();
 console.log(`已生成: ${OUTPUT}`);

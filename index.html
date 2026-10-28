@@ -89,12 +89,18 @@
         <div id="gesture-status" data-i18n="gesture.loading">手势：加载中...</div>
     </div>
 
-    <script src="./vendor/three/three.min.js"></script>
-    <script src="./vendor/three/OrbitControls.js"></script>
-    <script src="./vendor/three/FlyControls.js"></script>
+    <!-- three.js 0.165（ESM，import map 解析） -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./vendor/three/three.module.min.js",
+                "three/addons/": "./vendor/three/addons/"
+            }
+        }
+    </script>
     <script src="i18n.js"></script>
-    <script src="main.js"></script>
     <script src="ui.js"></script>
+    <script type="module" src="main.js"></script>
     <script type="module" src="gesture.js"></script>
 </body>
 </html>

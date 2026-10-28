@@ -44,7 +44,7 @@ async function measureAngleRate(page, ms) {
 }
 
 async function runScenario(name, fn, url = '/?debug=1') {
-    const { context, page, logs } = await openPage(browser);
+    const { context, page, logs, close } = await openPage(browser);
     try {
         await page.goto(server.url + url, { waitUntil: 'load', timeout: 30000 });
         await fn(page, logs);
@@ -55,7 +55,7 @@ async function runScenario(name, fn, url = '/?debug=1') {
             ...logs.consoleErrors.map((t) => `[console:${name}] ${t}`),
             ...logs.pageErrors.map((t) => `[page:${name}] ${t}`)
         );
-        await context.close();
+        await close();
     }
 }
 
@@ -672,6 +672,13 @@ section('移动端触屏');
     } catch (error) {
         check('移动端触屏场景执行', false, String(error).slice(0, 160));
     } finally {
+        try {
+            await page.evaluate(() => {
+                const video = document.getElementById('gesture-video');
+                const stream = video && video.srcObject;
+                if (stream && stream.getTracks) stream.getTracks().forEach((track) => track.stop());
+            });
+        } catch (error) { /* ignore */ }
         await context.close();
     }
 }
@@ -680,7 +687,8 @@ section('移动端触屏');
 section('i18n');
 await runScenario('i18n', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
-    const en = await readState(page);
+    // 等首帧检测样本到来，状态栏从 Ready 变为“无手”提示
+    const en = await waitFor(page, (s) => /No hands/.test(s.status || ''), { timeout: 15000 });
     check('?lang=en 生效', en.lang === 'en', String(en.lang));
     check('标题为英文', en.infoTitle === 'Solar System', String(en.infoTitle));
     check('暂停按钮为英文', /Pause/.test(en.pauseText || ''), String(en.pauseText));

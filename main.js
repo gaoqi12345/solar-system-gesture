@@ -1,3 +1,9 @@
+// three.js 0.165（ESM）+ 控制插件；window.THREE 供调试与工具脚本使用
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { FlyControls } from 'three/addons/controls/FlyControls.js';
+window.THREE = THREE;
+
 // ========== 纹理资源（本地路径）==========
 const TEXTURES = {
     sun: 'textures/2k_sun.jpg',
@@ -293,6 +299,8 @@ function init() {
         renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setSize(window.innerWidth, window.innerHeight);
         renderer.setPixelRatio(QUALITY_LEVELS[0]);
+        // r152+ 颜色管理：输出 sRGB（默认值，显式声明便于排查）
+        if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.domElement.addEventListener('webglcontextlost', function(e) {
             e.preventDefault();  // 允许浏览器恢复上下文
             showContextMessage('图形上下文丢失，正在恢复…（长时间无响应请刷新页面）');
@@ -304,7 +312,7 @@ function init() {
         document.getElementById('container').appendChild(renderer.domElement);
 
         // 控制器
-        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
         controls.dampingFactor = 0.05;
         controls.minDistance = 0;   // 允许穿过太阳
@@ -312,7 +320,7 @@ function init() {
         controls.update();
 
         // 自由飞行控制器
-        flyControls = new THREE.FlyControls(camera, renderer.domElement);
+        flyControls = new FlyControls(camera, renderer.domElement);
         flyControls.movementSpeed = 40;   // 每秒移动距离（适配太阳系尺度）
         flyControls.rollSpeed = 0.2;
         flyControls.dragToLook = true;    // 按住鼠标拖拽才旋转视角
@@ -1089,12 +1097,13 @@ function createFocusRing() {
 // ========== 添加灯光 ==========
 function addLights() {
     // 太阳点光源 - 更强的光
-    var pointLight = new THREE.PointLight(0xffffff, 3.0, 2000);
+    // r155+ 采用物理光照（decay 默认 2），场景尺度大，这里显式 decay:0 保持恒定照明
+    var pointLight = new THREE.PointLight(0xffffff, 3.0, 2000, 0);
     pointLight.position.set(0, 0, 0);
     scene.add(pointLight);
 
     // 暖色调补光
-    var warmLight = new THREE.PointLight(0xffaa44, 1.0, 1000);
+    var warmLight = new THREE.PointLight(0xffaa44, 1.0, 1000, 0);
     warmLight.position.set(0, 0, 0);
     scene.add(warmLight);
 
