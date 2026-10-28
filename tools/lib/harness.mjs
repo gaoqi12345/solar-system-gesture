@@ -141,6 +141,7 @@ export function readState(page) {
             camEarthDist: d ? d.camera.position.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetEarthDist: d ? d.controls.target.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetLen: d ? d.controls.target.length() : null,
+        cameraPos: d ? { x: Number(d.camera.position.x.toFixed(2)), y: Number(d.camera.position.y.toFixed(2)), z: Number(d.camera.position.z.toFixed(2)) } : null,
             planetInfo: (() => {
                 const panel = document.getElementById('planet-info');
                 if (!panel || panel.style.display === 'none') return null;

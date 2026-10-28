@@ -194,6 +194,10 @@ let gesturePrevHands = 0;     // 上一样本手数（变化时重置缩放基�
 let gesturePrevPinch = 0;     // 上一样本掌心间距（双手缩放基准）
 var gesturePrevType = 'unknown';
 var gestureLastPinchSelect = 0;
+var gestureLastThumbsUp = 0;
+var gestureLastSwipe = 0;
+var gestureLastDial = 0;
+var gestureSignalsInited = false;
 
 var timeState = { paused: false, speed: 1 };
 var simClockMs = 0;
@@ -245,6 +249,7 @@ var _focusLiveVec = new THREE.Vector3();
 var _focusOffsetVec = new THREE.Vector3();
 var _focusPrevLiveVec = new THREE.Vector3();
 var _focusMoveVec = new THREE.Vector3();
+var _moonWorldScaleTmp = new THREE.Vector3();
 var focusRefPrev = null;   // 上一次跟随的目标引用（切换时重置同步平移基准）
 var focusPrevValid = false; // 是否已有上一帧的目标世界坐标
 
@@ -691,6 +696,13 @@ function createMoonSystem(data, geometry) {
         }));
         moonMesh.scale.setScalar(ratio);
         moonMesh.position.x = orbitRadius;
+        moonMesh.userData.moon = {
+            name: moon.nameCN,
+            nameEN: moon.name,
+            parent: data.name,
+            radiusKm: moon.radiusKm,
+            periodDays: moon.periodDays
+        };
         moonPivot.add(moonMesh);
         moonSystem.add(moonPivot);
         moons.push({
@@ -1279,6 +1291,21 @@ function showPlanetInfo(data) {
     planetInfoEl.style.display = 'block';
 }
 
+function showMoonInfo(moonMeta) {
+    if (!planetInfoEl) return;
+    planetInfoNameEl.textContent = moonMeta.name;
+    var parentName = PLANET_NAMES_CN[moonMeta.parent] || moonMeta.parent;
+    var periodText = moonMeta.periodDays < 2
+        ? (moonMeta.periodDays * 24).toFixed(1) + ' 小时'
+        : moonMeta.periodDays + ' 天';
+    planetInfoDetailsEl.innerHTML =
+        '类型: 卫星（' + parentName + '）<br>' +
+        '赤道半径: ' + moonMeta.radiusKm.toLocaleString() + ' km<br>' +
+        '公转周期: ' + periodText + '<br>' +
+        '备注: 尺寸与轨道已放大以便观察';
+    planetInfoEl.style.display = 'block';
+}
+
 function hidePlanetInfo() {
     if (planetInfoEl) planetInfoEl.style.display = 'none';
 }
@@ -1353,12 +1380,24 @@ function onClickCanvas(e) {
     raycaster.setFromCamera(mouse, camera);
 
     var planetMeshes = planets.map(function(item) { return item.planet; });
+    planets.forEach(function(item) {
+        item.moons.forEach(function(moon) { planetMeshes.push(moon.mesh); });
+    });
     if (sun) planetMeshes.push(sun); // 太阳也可点击查看简介
     var intersects = raycaster.intersectObjects(planetMeshes);
 
     if (intersects.length > 0) {
         var hit = intersects[0].object;
         focusTarget = hit.getWorldPosition(new THREE.Vector3());
+        // 卫星优先判断：卫星与母星都在拾取列表中
+        if (hit.userData && hit.userData.moon) {
+            focusRef = {
+                planet: hit,
+                displaySize: hit.getWorldScale(_moonWorldScaleTmp).x
+            };
+            showMoonInfo(hit.userData.moon);
+            return;
+        }
         // 太阳：直接显示简介
         if (hit === sun) {
             focusRef = { sun: true };
@@ -1410,6 +1449,46 @@ function focusByName(name) {
         }
     }
     return false;
+}
+
+// 按轨道顺序切换聚焦目标（+1 下一个，-1 上一个）；从太阳或未聚焦开始则从第一个行星起
+function cyclePlanet(direction) {
+    if (planets.length === 0) return false;
+    var currentIndex = -1;
+    for (var i = 0; i < planets.length; i++) {
+        if (focusRef === planets[i]) {
+            currentIndex = i;
+            break;
+        }
+    }
+    var targetIndex;
+    if (currentIndex < 0) {
+        targetIndex = 0;
+    } else {
+        var step = direction > 0 ? 1 : -1;
+        targetIndex = (currentIndex + step + planets.length) % planets.length;
+    }
+    return focusByName(planets[targetIndex].data.name);
+}
+
+// 时间倍速按预置档位步进（包含倒放档）
+function stepTimeSpeed(direction) {
+    if (direction === 0) return;
+    var presets = [-5, -2, -1, -0.25, 0.25, 0.5, 1, 2, 5];
+    var state = window.SSG.time.getState();
+    var current = state.speed;
+    var nearestIndex = 0;
+    var bestDiff = Infinity;
+    for (var i = 0; i < presets.length; i++) {
+        var diff = Math.abs(presets[i] - current);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            nearestIndex = i;
+        }
+    }
+    var nextIndex = direction > 0 ? nearestIndex + 1 : nearestIndex - 1;
+    if (nextIndex < 0 || nextIndex >= presets.length) return;
+    window.SSG.time.setSpeed(presets[nextIndex]);
 }
 
 // ========== 动画循环 ==========
@@ -1604,6 +1683,7 @@ function animate() {
             gesturePrevHands = 0;
             gesturePrevPinch = 0;
             gesturePrevType = 'unknown';
+            gestureSignalsInited = false;
             gestureCamInited = false; // 下次激活重新初始化
         }
         gestureWasActive = false;
@@ -1664,6 +1744,33 @@ function animate() {
 function applyGestureControl(gs) {
     if (gs.seq === gestureLastSeq) return; // 同一检测样本不重复应用
     gestureLastSeq = gs.seq;
+
+    // 首次激活只对齐递增信号，避免启用手势时把历史事件重新触发
+    if (!gestureSignalsInited) {
+        gestureLastSwipe = gs.swipe;
+        gestureLastDial = gs.dial;
+        gestureSignalsInited = true;
+        gesturePrevType = gs.gestureType;
+        gesturePrevHands = gs.hands;
+        gesturePrevPinch = gs.pinchDistance || 0;
+        return;
+    }
+
+    var now = performance.now();
+    if (gs.gestureType === 'thumbsUp' && gesturePrevType !== 'thumbsUp' &&
+        now - gestureLastThumbsUp > 1500) {
+        resetView();
+        gestureLastThumbsUp = now;
+    }
+
+    if (gs.swipe !== gestureLastSwipe) {
+        cyclePlanet(gs.swipeDir === 'left' ? 1 : -1);
+        gestureLastSwipe = gs.swipe;
+    }
+    if (gs.dial !== gestureLastDial) {
+        stepTimeSpeed(gs.dialStep);
+        gestureLastDial = gs.dial;
+    }
 
     if (gs.gestureType === 'pinch' && gesturePrevType !== 'pinch' &&
         performance.now() - gestureLastPinchSelect > 800) {

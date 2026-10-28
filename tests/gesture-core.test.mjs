@@ -7,7 +7,9 @@ import {
     OneEuroFilter,
     PairMatcher,
     TypeStabilizer,
-    PinchTracker
+    PinchTracker,
+    SwipeDetector,
+    DialDetector
 } from '../gesture-core.js';
 
 function makeHand({ curled = [], pinch = false, palmX = 0.5 } = {}) {
@@ -69,11 +71,65 @@ test('CurlTracker uses hysteresis', () => {
 test('classifyGesture recognizes six types', () => {
     const lm = makeHand();
     assert.equal(classifyGesture(lm, [false, false, false, false], false), 'open');
+    lm[4] = { x: 0.52, y: 0.70, z: 0 };
     assert.equal(classifyGesture(lm, [true, true, true, true], false), 'fist');
     assert.equal(classifyGesture(lm, [false, true, true, true], false), 'point');
     assert.equal(classifyGesture(lm, [false, false, true, true], false), 'two');
     assert.equal(classifyGesture(lm, [false, false, false, false], true), 'pinch');
     assert.equal(classifyGesture(lm, [true, false, false, true], false), 'unknown');
+});
+
+test('classifyGesture distinguishes thumbs up from a closed fist', () => {
+    const thumbsUp = makeHand({ curled: [0, 1, 2, 3] });
+    thumbsUp[4] = { x: 0.5, y: 0.20, z: 0 };
+    assert.equal(classifyGesture(thumbsUp, [true, true, true, true], false), 'thumbsUp');
+
+    const fist = makeHand({ curled: [0, 1, 2, 3] });
+    fist[4] = { x: 0.52, y: 0.70, z: 0 };
+    assert.equal(classifyGesture(fist, [true, true, true, true], false), 'fist');
+});
+
+test('SwipeDetector detects one right swipe and observes cooldown', () => {
+    const detector = new SwipeDetector();
+    const results = [];
+    for (let i = 0; i <= 6; i++) results.push(detector.update(i * 0.05, 0, i * 33));
+    assert.equal(results.filter((result) => result.dir === 1).length, 1);
+    for (let i = 7; i <= 12; i++) detector.update(0.3 + (i - 7) * 0.05, 0, i * 33);
+    assert.equal(detector.update(0.7, 0, 400).dir, 0);
+});
+
+test('SwipeDetector rejects vertical and slow movement', () => {
+    const vertical = new SwipeDetector();
+    for (let i = 0; i <= 8; i++) assert.equal(vertical.update(0, i * 0.05, i * 33).dir, 0);
+
+    const slow = new SwipeDetector();
+    for (let i = 0; i <= 300; i++) assert.equal(slow.update(i * 0.1 / 300, 0, i * 33).dir, 0);
+});
+
+test('DialDetector accumulates rotation and ignores jumps', () => {
+    const detector = new DialDetector();
+    assert.equal(detector.update(0, 0).step, 0);
+    assert.equal(detector.update(0.20, 80).step, 0);
+    assert.equal(detector.update(0.42, 160).step, 0);
+    assert.equal(detector.update(0.65, 240).step, 1);
+    assert.equal(detector.update(0.45, 560).step, 0);
+    assert.equal(detector.update(0.20, 640).step, 0);
+    assert.equal(detector.update(0, 720).step, -1);
+    assert.equal(detector.update(-0.25, 800).step, 0);
+
+    const jump = new DialDetector();
+    jump.update(0, 0);
+    assert.equal(jump.update(1.2, 100).step, 0);
+    assert.equal(jump.update(1.3, 200).step, 0);
+});
+
+test('DialDetector observes step cooldown', () => {
+    const detector = new DialDetector();
+    detector.update(0, 0);
+    assert.equal(detector.update(0.30, 100).step, 0);
+    assert.equal(detector.update(0.65, 300).step, 1);
+    assert.equal(detector.update(1.05, 500).step, 0);
+    assert.equal(detector.update(1.25, 550).step, 0);
 });
 
 test('PinchTracker uses normalized distance and hysteresis', () => {

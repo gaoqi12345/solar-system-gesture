@@ -151,6 +151,9 @@ export function classifyGesture(lm, curls, pinch) {
     if (pinch) return 'pinch';
     const curled = curls.filter(Boolean).length;
     if (curled === 0) return 'open';
+    const thumbReach = dist3(lm[IDX.THUMB_TIP], lm[5]) / handScale(lm);
+    if (curled >= 3 && curls[0] && thumbReach > 0.85 &&
+        lm[IDX.THUMB_TIP].y < lm[2].y - 0.04) return 'thumbsUp';
     if (curled >= 3 && curls[0]) return 'fist';
     if (curled >= 3) return 'point';
     if (curled === 2 && !curls[0] && !curls[1]) return 'two';
@@ -165,6 +168,7 @@ export class TypeStabilizer {
             point: 80,
             two: 120,
             open: 80,
+            thumbsUp: 200,
             unknown: 60,
             ...holds
         };
@@ -246,5 +250,78 @@ export class PairMatcher {
     reset() {
         this.leftPalm = null;
         this.rightPalm = null;
+    }
+}
+
+export class SwipeDetector {
+    constructor({ minDx = 0.22, maxDyRatio = 0.55, windowMs = 320, cooldownMs = 900 } = {}) {
+        this.minDx = minDx;
+        this.maxDyRatio = maxDyRatio;
+        this.windowMs = windowMs;
+        this.cooldownMs = cooldownMs;
+        this.reset();
+    }
+
+    update(x, y, nowMs) {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(nowMs)) return { dir: 0 };
+        this.samples.push({ x, y, time: nowMs });
+        while (this.samples.length && nowMs - this.samples[0].time > this.windowMs) this.samples.shift();
+        if (this.samples.length < 2) return { dir: 0 };
+        const first = this.samples[0];
+        const span = nowMs - first.time;
+        const dx = x - first.x;
+        const dy = y - first.y;
+        const cooldownReady = this.lastTrigger === null || nowMs - this.lastTrigger >= this.cooldownMs;
+        if (span >= 60 && Math.abs(dx) >= this.minDx &&
+            Math.abs(dy) <= Math.abs(dx) * this.maxDyRatio && cooldownReady) {
+            const dir = dx > 0 ? 1 : -1;
+            this.samples = [];
+            this.lastTrigger = nowMs;
+            return { dir };
+        }
+        return { dir: 0 };
+    }
+
+    reset() {
+        this.samples = [];
+        this.lastTrigger = null;
+    }
+}
+
+export class DialDetector {
+    constructor({ stepRad = 0.6, cooldownMs = 280, maxDeltaRad = 0.5 } = {}) {
+        this.stepRad = stepRad;
+        this.cooldownMs = cooldownMs;
+        this.maxDeltaRad = maxDeltaRad;
+        this.reset();
+    }
+
+    update(angleRad, nowMs) {
+        if (!Number.isFinite(angleRad) || !Number.isFinite(nowMs)) return { step: 0 };
+        if (this.prev === null) {
+            this.prev = angleRad;
+            return { step: 0 };
+        }
+        let delta = angleRad - this.prev;
+        // 屏幕空间角度（y 向下）按最短弧归一，角度增大代表屏幕顺时针。
+        while (delta > Math.PI) delta -= Math.PI * 2;
+        while (delta <= -Math.PI) delta += Math.PI * 2;
+        this.prev = angleRad;
+        if (Math.abs(delta) > this.maxDeltaRad) return { step: 0 };
+        this.acc += delta;
+        const cooldownReady = this.lastStep === null || nowMs - this.lastStep >= this.cooldownMs;
+        if (Math.abs(this.acc) >= this.stepRad && cooldownReady) {
+            const step = this.acc > 0 ? 1 : -1;
+            this.acc -= step * this.stepRad;
+            this.lastStep = nowMs;
+            return { step };
+        }
+        return { step: 0 };
+    }
+
+    reset() {
+        this.prev = null;
+        this.acc = 0;
+        this.lastStep = null;
     }
 }

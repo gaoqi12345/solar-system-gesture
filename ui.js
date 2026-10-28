@@ -86,6 +86,15 @@
         }
     }
 
+    function useCompactTwoHandLabel() {
+        try {
+            if (window.matchMedia) return window.matchMedia('(max-width: 460px)').matches;
+            return Number(window.innerWidth) <= 460;
+        } catch (error) {
+            return false;
+        }
+    }
+
     function updateGestureHud() {
         try {
             updatePlanetInfoLayer();
@@ -127,7 +136,8 @@
                         actualGesture = running;
                     } else if (hands === 2) {
                         icon = '🖐️🖐️';
-                        label = '双手缩放';
+                        // 手机上的摄像头面板更窄，使用等义短句避免挤压置信度读数。
+                        label = useCompactTwoHandLabel() ? '双手缩放·调速' : '双手缩放 / 旋转调速';
                         dim = false;
                         actualGesture = running;
                     } else if (hands === 1) {
@@ -137,7 +147,8 @@
                             fist: ['✊', '后退'],
                             open: ['🖐️', '旋转'],
                             two: ['✌️', '查看信息'],
-                            pinch: ['👌', '选择行星']
+                            pinch: ['👌', '选择行星'],
+                            thumbsUp: ['👍', '重置视图']
                         };
                         var mapped = gestureLabels[type];
                         icon = mapped ? mapped[0] : '❔';

@@ -292,6 +292,7 @@ await runScenario('hudMapping', async (page) => {
         { hands: 1, type: 'open', label: '旋转' },
         { hands: 1, type: 'two', label: '查看信息' },
         { hands: 1, type: 'pinch', label: '选择行星' },
+        { hands: 1, type: 'thumbsUp', label: '重置视图' },
         { hands: 1, type: 'unknown', label: '识别中' },
         { hands: 2, type: 'unknown', label: '双手缩放' },
         { hands: 0, type: 'unknown', label: '未检测到手' }
@@ -322,6 +323,17 @@ await runScenario('pinchSelect', async (page) => {
     await page.evaluate(() => { document.getElementById('planet-info').style.display = 'none'; });
     const before = await readState(page);
     check('初始未显示信息面板', before.planetInfo === null, String(before.planetInfo));
+    // 首帧只对齐信号（不触发动作），先喂一个普通样本
+    await page.evaluate(() => {
+        const g = window.gestureState;
+        g.ready = true;
+        g.enabled = true;
+        g.hands = 1;
+        g.gestureType = 'point';
+        g.dtMs = 33;
+        g.seq = g.seq + 1;
+    });
+    await page.waitForTimeout(300);
     await page.evaluate(() => {
         const g = window.gestureState;
         g.ready = true;
@@ -474,7 +486,197 @@ await runScenario('flareEdge', async (page) => {
         `visible=${offScreen.ghost?.visible} opacity=${offScreen.ghost?.opacity}`);
 });
 
-// ---------- 15. 后台暂停/恢复 ----------
+// ---------- 15. 手势扩展：👍 重置 / 滑动切换行星 / 双手旋转调速 ----------
+section('手势扩展');
+await runScenario('gestureExtras', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    const setGesture = (patch) => page.evaluate((payload) => {
+        const g = window.gestureState;
+        Object.assign(g, { ready: true, enabled: true, hands: 1, dtMs: 33, confidence: 0.9 }, payload);
+        g.seq = g.seq + 1;
+    }, patch);
+
+    // 首帧对齐（不触发动作）
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(2500);
+    await setGesture({ gestureType: 'point', swipe: 0, dial: 0 });
+    await page.waitForTimeout(400);
+    const primed = await readState(page);
+    check('首帧只对齐、不触发滑动', primed.planetInfo === '地球', String(primed.planetInfo));
+
+    // 滑动切换：left → 下一个（火星）
+    await setGesture({ gestureType: 'point', swipe: 1, swipeDir: 'left' });
+    await page.waitForTimeout(900);
+    const next1 = await readState(page);
+    check('向左滑动切换到下一个行星', next1.planetInfo === '火星', String(next1.planetInfo));
+    // right → 上一个（地球）
+    await setGesture({ gestureType: 'point', swipe: 2, swipeDir: 'right' });
+    await page.waitForTimeout(900);
+    const prev1 = await readState(page);
+    check('向右滑动切换到上一个行星', prev1.planetInfo === '地球', String(prev1.planetInfo));
+
+    // 双手旋转调速：1 → 2 → 1
+    const beforeSpeed = (await readState(page)).time?.speed;
+    await setGesture({ hands: 2, gestureType: 'unknown', dial: 1, dialStep: 1 });
+    await page.waitForTimeout(500);
+    const faster = (await readState(page)).time?.speed;
+    await setGesture({ hands: 2, gestureType: 'unknown', dial: 2, dialStep: -1 });
+    await page.waitForTimeout(500);
+    const slower = (await readState(page)).time?.speed;
+    check('双手旋转按档位调速（+1 → 2×，-1 → 1×）', beforeSpeed === 1 && faster === 2 && slower === 1,
+        `${beforeSpeed} → ${faster} → ${slower}`);
+
+    // 👍 重置视图
+    await page.evaluate(() => window.SSG.camera.focusByName('Jupiter'));
+    await page.waitForTimeout(2000);
+    await setGesture({ hands: 1, gestureType: 'thumbsUp' });
+    await page.waitForTimeout(400);
+    // 手势模式会接管相机；松手（禁用）后聚焦目标才会被 lerp 到太阳
+    await page.evaluate(() => { window.gestureState.enabled = false; });
+    await page.waitForTimeout(1600);
+    const reset = await readState(page);
+    check('竖拇指重置视图（注视点回到太阳）', within(reset.targetLen, 0, 2) && reset.planetInfo === null,
+        `len=${reset.targetLen} info=${reset.planetInfo}`);
+}, '/?nogesture=1&debug=1');
+
+// ---------- 16. 点击卫星查看信息 ----------
+section('卫星点击');
+await runScenario('moonClick', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.evaluate(() => window.SSG.camera.focusByName('Jupiter'));
+    await page.waitForTimeout(3200);
+    // 用页面内射线自检：找到"射线确实命中该卫星"的角位，再按其屏幕坐标点击
+    const target = await page.evaluate(() => {
+        const debug = window.__ssgDebug;
+        const jupiter = debug.planets[4];
+        const moon = jupiter.moons[0];
+        const raycaster = new THREE.Raycaster();
+        const meshes = [];
+        debug.planets.forEach((planet) => {
+            meshes.push(planet.planet);
+            (planet.moons || []).forEach((item) => meshes.push(item.mesh));
+        });
+        if (debug.sun) meshes.push(debug.sun);
+        const names = new Map();
+        debug.planets.forEach((planet) => {
+            names.set(planet.planet, planet.data?.name || 'planet');
+            (planet.moons || []).forEach((item) => names.set(item.mesh, item.name));
+        });
+        if (debug.sun) names.set(debug.sun, 'Sun');
+        for (let i = 0; i < 48; i++) {
+            moon.pivot.rotation.y = (i / 48) * Math.PI * 2;
+            moon.pivot.updateWorldMatrix(true, true);
+            const projected = moon.mesh.getWorldPosition(new THREE.Vector3()).project(debug.camera);
+            if (projected.z > 1 || Math.abs(projected.x) > 0.92 || Math.abs(projected.y) > 0.92) continue;
+            // 该像素的最上层元素必须是 canvas（避免点到打开的信息面板/控制条等 UI）
+            const px = (projected.x + 1) / 2 * window.innerWidth;
+            const py = (1 - projected.y) / 2 * window.innerHeight;
+            const topElement = document.elementFromPoint(px, py);
+            if (!topElement || topElement.tagName !== 'CANVAS') continue;
+            raycaster.setFromCamera({ x: projected.x, y: projected.y }, debug.camera);
+            const hits = raycaster.intersectObjects(meshes);
+            if (hits.length && hits[0].object === moon.mesh) {
+                window.SSG.time.setPaused(true); // 冻结仿真，保证点击时卫星仍在原位
+                return { x: projected.x, y: projected.y, angle: moon.pivot.rotation.y, px: px, py: py };
+            }
+        }
+        return null;
+    });
+    if (!target) {
+        check('找到可点击的卫星屏幕位置', false, '48 个角位均未通过射线自检');
+    } else {
+        const viewport = page.viewportSize();
+        const clickX = (target.x + 1) / 2 * viewport.width;
+        const clickY = (1 - target.y) / 2 * viewport.height;
+        await page.mouse.click(clickX, clickY);
+        await page.waitForTimeout(1200);
+        const state = await readState(page);
+        // 失败时给出同一位置的射线命中诊断
+        let hitDetail = '';
+        if (state.planetInfo !== '木卫一') {
+            hitDetail = await page.evaluate((ndc) => {
+                const debug = window.__ssgDebug;
+                const raycaster = new THREE.Raycaster();
+                const meshes = [];
+                const names = new Map();
+                debug.planets.forEach((planet) => {
+                    meshes.push(planet.planet);
+                    names.set(planet.planet, planet.data?.name || 'planet');
+                    (planet.moons || []).forEach((item) => { meshes.push(item.mesh); names.set(item.mesh, item.name); });
+                });
+                if (debug.sun) { meshes.push(debug.sun); names.set(debug.sun, 'Sun'); }
+                raycaster.setFromCamera({ x: ndc.x, y: ndc.y }, debug.camera);
+                const hits = raycaster.intersectObjects(meshes);
+                return hits.slice(0, 3).map((hit) => names.get(hit.object) || '?').join('>') || 'no-hit';
+            }, target);
+        }
+        check('点击卫星显示其信息面板', state.planetInfo === '木卫一',
+            `${state.planetInfo} @ ${clickX.toFixed(0)},${clickY.toFixed(0)}${hitDetail ? ` 射线=${hitDetail}` : ''}`);
+    }
+    await page.evaluate(() => window.SSG.time.setPaused(false));
+});
+
+// ---------- 17. 移动端触屏 ----------
+section('移动端触屏');
+{
+    const context = await browser.newContext({ permissions: ['camera'], viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await context.newPage();
+    const logs = { consoleErrors: [], pageErrors: [] };
+    page.on('console', (message) => { if (message.type() === 'error') logs.consoleErrors.push(message.text()); });
+    page.on('pageerror', (error) => logs.pageErrors.push(String(error)));
+    try {
+        await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
+        await page.waitForTimeout(9000);
+        const coarse = await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches);
+        const sizes = await page.evaluate(() => ({
+            pause: document.getElementById('time-pause').getBoundingClientRect().height,
+            toggle: document.getElementById('gesture-toggle').getBoundingClientRect().height,
+            touchAction: getComputedStyle(document.querySelector('#container canvas')).touchAction
+        }));
+        check('画布禁用浏览器默认触摸手势（touch-action:none）', sizes.touchAction === 'none', sizes.touchAction);
+        check('触屏媒体查询生效且按钮热区 ≥40px', coarse === true && sizes.pause >= 39 && sizes.toggle >= 39,
+            `coarse=${coarse} pause=${sizes.pause.toFixed(1)} toggle=${sizes.toggle.toFixed(1)}`);
+
+        const beforeDrag = await readState(page);
+        const client = await context.newCDPSession(page);
+        await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y: 420 }] });
+        for (let i = 1; i <= 8; i++) {
+            await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200 + i * 10, y: 420 + i * 3 }] });
+            await page.waitForTimeout(30);
+        }
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.waitForTimeout(600);
+        const afterDrag = await readState(page);
+        const moved = beforeDrag.cameraPos && afterDrag.cameraPos
+            && (Math.abs(afterDrag.cameraPos.x - beforeDrag.cameraPos.x) > 0.01
+                || Math.abs(afterDrag.cameraPos.y - beforeDrag.cameraPos.y) > 0.01
+                || Math.abs(afterDrag.cameraPos.z - beforeDrag.cameraPos.z) > 0.01);
+        check('触摸拖拽可旋转相机', moved === true,
+            `${JSON.stringify(beforeDrag.cameraPos)} → ${JSON.stringify(afterDrag.cameraPos)}`);
+
+        await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+        await page.waitForTimeout(2500);
+        const closeBox = await page.evaluate(() => {
+            const button = document.getElementById('planet-info-close');
+            const rect = button.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, visible: rect.width > 0 };
+        });
+        if (closeBox.visible) {
+            await page.touchscreen.tap(closeBox.x, closeBox.y);
+            await page.waitForTimeout(600);
+        }
+        const closed = await readState(page);
+        check('移动端点击关闭按钮可隐藏信息面板', closed.planetInfo === null, String(closed.planetInfo));
+        check('移动端无控制台/页面错误', logs.consoleErrors.length === 0 && logs.pageErrors.length === 0,
+            [...logs.consoleErrors, ...logs.pageErrors].slice(0, 3).join(' | '));
+    } catch (error) {
+        check('移动端触屏场景执行', false, String(error).slice(0, 160));
+    } finally {
+        await context.close();
+    }
+}
+
+// ---------- 18. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });

@@ -231,11 +231,11 @@ body.has-planet-info #info {
     flex-shrink: 0;
 }
 
-/* 紧凑手势速查：默认是右侧角标，展开后仍在摄像头面板上方 */
+/* 紧凑手势速查：固定在右上，展开时向左下展开，不遮挡右下摄像头面板。 */
 #gesture-help {
     position: fixed;
+    top: calc(20px + env(safe-area-inset-top, 0px));
     right: calc(20px + env(safe-area-inset-right, 0px));
-    bottom: calc(112px + env(safe-area-inset-bottom, 0px));
     z-index: 250;
     color: #e8efff;
 }
@@ -251,7 +251,7 @@ body.has-planet-info #info {
     display: grid;
     grid-template-columns: repeat(2, minmax(90px, 1fr));
     gap: 7px 13px;
-    width: 220px;
+    width: 260px;
     margin-top: 7px;
     padding: 12px;
     border: 1px solid rgba(177, 207, 255, 0.2);
@@ -273,6 +273,12 @@ body.has-planet-info #info {
     min-width: 29px;
     font-size: 16px;
     text-align: center;
+}
+
+.gesture-help-list .gesture-help-wide {
+    grid-column: 1 / -1;
+    font-size: 10px;
+    white-space: nowrap;
 }
 
 @media (max-width: 768px) {
@@ -506,14 +512,14 @@ body.has-planet-info #info {
 
 /*
  * 移动端底部安全区（必须放在 #gesture-panel 的基础规则之后）。
- * <=460px 的控制条固定为两行，按约 84px 高度预留 132px 的底部空间；
- * 461~768px 的控制条为两行，预留 112px。两档均额外保留约 10px 间距。
+ * <=460px 的控制条固定为两行，粗指针设备会扩展至约 101px，预留 132px；
+ * 461~768px 同样按两行和触屏热区预留 132px。两档均保留约 10px 间距。
  * 桌面端不覆盖基础 bottom:20px，保持原布局。
  */
 @media (min-width: 461px) and (max-width: 768px) {
     #gesture-panel {
         right: 10px;
-        bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(132px + env(safe-area-inset-bottom, 0px));
         width: 170px;
     }
 }
@@ -535,11 +541,20 @@ body.has-planet-info #info {
     }
 
     #gesture-hud-conf {
-        flex-basis: 31px;
+        flex-basis: 25px;
     }
 
     #gesture-hud-conf-text {
-        flex-basis: 21px;
+        flex-basis: 18px;
+        font-size: 9px;
+    }
+
+    #gesture-hud-icon {
+        min-width: 22px;
+    }
+
+    #gesture-hud-label {
+        font-size: 9px;
     }
 
     /* 速查卡片在移动端整体移除，不留下按钮、边框或裁剪残片。 */
@@ -589,6 +604,72 @@ body.has-planet-info #info {
 
 #planet-info-close:hover {
     background: rgba(255, 255, 255, 0.3);
+}
+
+/* 触屏优先留出可靠热区；390px 宽度下控制条仍由首行主控与次行档位组成。 */
+@media (pointer: coarse) {
+    #controls {
+        gap: 7px;
+    }
+
+    #controls button,
+    #gesture-help-toggle,
+    #planet-info-close {
+        min-height: 40px;
+    }
+
+    #controls button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .speed-group,
+    .scale-group {
+        gap: 5px;
+    }
+}
+
+/* 触屏浏览器会在点按后保留 :hover；关闭这层反馈，保留明确的选中状态。 */
+@media (hover: none) {
+    #controls button:hover,
+    #gesture-help button:hover {
+        border-color: rgba(205, 222, 255, 0.2);
+        background: rgba(255, 255, 255, 0.075);
+        transform: none;
+    }
+
+    #controls button.is-active:hover {
+        border-color: rgba(255, 211, 126, 0.82);
+        color: #ffe2a3;
+        background: linear-gradient(135deg, rgba(255, 192, 93, 0.24), rgba(141, 117, 255, 0.2));
+        box-shadow: 0 0 16px rgba(255, 189, 92, 0.14);
+    }
+
+    #time-reverse.is-active:hover {
+        border-color: rgba(151, 222, 202, 0.62);
+        color: #d7f4df;
+        background: linear-gradient(135deg, rgba(255, 192, 93, 0.17), rgba(73, 181, 164, 0.17));
+        box-shadow: 0 0 12px rgba(102, 205, 180, 0.12);
+    }
+
+    #scale-toggle button.is-active:hover {
+        border-color: rgba(142, 207, 211, 0.58);
+        color: #c2e7e4;
+        background: rgba(75, 161, 164, 0.16);
+        box-shadow: 0 0 11px rgba(75, 161, 164, 0.1);
+    }
+
+    #gesture-toggle[aria-pressed="true"]:hover {
+        border-color: rgba(128, 210, 193, 0.62);
+        color: #b9f0df;
+        background: linear-gradient(135deg, rgba(67, 168, 151, 0.18), rgba(102, 132, 224, 0.13));
+        box-shadow: 0 0 13px rgba(70, 190, 169, 0.16), inset 0 1px rgba(189, 255, 239, 0.08);
+    }
+
+    #planet-info-close:hover {
+        background: rgba(255, 255, 255, 0.15);
+    }
 }
 
 /* 无障碍：系统开启「减少动态效果」时关闭过渡/动画（相机侧由 main.js 的 reducedMotion 处理） */

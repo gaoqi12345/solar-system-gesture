@@ -21,6 +21,7 @@ const holds = holdOverride === null ? {} : {
     point: holdOverride,
     two: holdOverride,
     open: holdOverride,
+    thumbsUp: holdOverride,
     unknown: holdOverride
 };
 
@@ -55,6 +56,10 @@ window.gestureState = {
     deltaX: 0,
     deltaY: 0,
     pinch: false,
+    swipe: 0,
+    swipeDir: null,
+    dial: 0,
+    dialStep: 0,
     confidence: 0,
     detectMs: 0,
     detectFps: 0,
@@ -93,6 +98,8 @@ const curlTracker = new Core.CurlTracker();
 const pinchTracker = new Core.PinchTracker();
 const typeStabilizer = new Core.TypeStabilizer(holds);
 const pairMatcher = new Core.PairMatcher();
+const swipeDetector = new Core.SwipeDetector();
+const dialDetector = new Core.DialDetector();
 
 function updateStatus(text) {
     if (!statusEl) return;
@@ -152,6 +159,10 @@ function resetDisabledState() {
     st.deltaX = 0;
     st.deltaY = 0;
     st.pinch = false;
+    st.swipe = 0;
+    st.swipeDir = null;
+    st.dial = 0;
+    st.dialStep = 0;
     st.confidence = 0;
     st.detectMs = 0;
     st.detectFps = 0;
@@ -204,6 +215,8 @@ function resetTracking() {
     pinchTracker.reset();
     typeStabilizer.reset();
     pairMatcher.reset();
+    swipeDetector.reset();
+    dialDetector.reset();
     previousPalm = null;
     previousHands = 0;
 }
@@ -225,6 +238,7 @@ function statusFor(type, hands) {
     if (hands === 2) return '双手 → 缩放';
     if (type === 'point') return '单手指向 → 前进';
     if (type === 'fist') return '单手握拳 → 后退';
+    if (type === 'thumbsUp') return '👍 重置视图';
     if (type === 'open') return '单手张开 → 旋转';
     if (type === 'two') return 'V 手势 → 查看附近星球';
     if (type === 'pinch') return '单手捏合';
@@ -321,6 +335,7 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
     let rawPinchDistance = 0;
     let curls = [false, false, false, false];
     let ratios = [0, 0, 0, 0];
+    let pair = null;
     if (count === 1) {
         const lm = hands[0];
         const palm = lm[Core.IDX.PALM];
@@ -335,7 +350,7 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
         st.pinch = pinchResult.pinch;
         st.pinchDistance = 0;
     } else {
-        const pair = pairMatcher.match(hands, handedness);
+        pair = pairMatcher.match(hands, handedness);
         if (pair) {
             const leftPalm = hands[pair.left][Core.IDX.PALM];
             const rightPalm = hands[pair.right][Core.IDX.PALM];
@@ -363,6 +378,24 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
     st.edge = Math.abs(filteredX) > edgeThreshold || Math.abs(filteredY) > edgeThreshold;
     previousPalm = { x: filteredX, y: filteredY };
     previousHands = count;
+    if (count === 1 && (st.gestureType === 'point' || st.gestureType === 'fist')) {
+        const swipe = swipeDetector.update(-filteredX, filteredY, nowMs);
+        if (swipe.dir) {
+            st.swipe = (st.swipe || 0) + 1;
+            st.swipeDir = swipe.dir > 0 ? 'right' : 'left';
+        }
+    }
+    if (count === 2 && pair) {
+        const leftPalm = hands[pair.left][Core.IDX.PALM];
+        const rightPalm = hands[pair.right][Core.IDX.PALM];
+        // 使用屏幕空间角度：x 取负做镜像，角度增大即屏幕顺时针。
+        const angle = Math.atan2(rightPalm.y - leftPalm.y, -(rightPalm.x - leftPalm.x));
+        const dial = dialDetector.update(angle, nowMs);
+        if (dial.step) {
+            st.dial = (st.dial || 0) + 1;
+            st.dialStep = dial.step;
+        }
+    }
     st.debug = debugMode ? { curls, ratios, rawX, rawY } : null;
     if (debugMode) {
         updateStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
