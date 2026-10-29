@@ -776,7 +776,25 @@ function initGesture() {
         return;
     }
     dispatchGestureState('init');
-    enableGesture('init');
+    scheduleAutoEnable();
+}
+
+// 回访用户/显式 ?gesture=1：等首屏纹理加载完成再启动摄像头与模型，避免 17.6MB 抢首屏带宽。
+// 兜底 6 秒：即使 load-done 未触发（纹理异常等）也按原逻辑启用。
+function scheduleAutoEnable() {
+    if (window.__ssgSceneLoaded) {
+        enableGesture('init');
+        return;
+    }
+    let started = false;
+    const start = () => {
+        if (started) return;
+        started = true;
+        window.removeEventListener('ssg-load-done', start);
+        enableGesture('init');
+    };
+    window.addEventListener('ssg-load-done', start, { once: true });
+    setTimeout(start, 6000);
 }
 
 initGesture();

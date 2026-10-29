@@ -129,6 +129,11 @@ function startAnimation() {
             state.gesture.camInited = true;
         }
         applyGestureControl(gs);
+        // 无手时让手势目标跟随相机/注视点，避免在聚焦取景（updateFocus 改变机位）时把手势快照当成目标拉回去
+        if (gs.hands === 0) {
+            state.gesture.targetPos.copy(state.camera.position);
+            state.gesture.targetLook.copy(state.controls.target);
+        }
         // V 手势激活期间显示最近行星信息；切换手势立即隐藏
         if (gs.gestureType === 'two') {
             gestureInfoShown = true;

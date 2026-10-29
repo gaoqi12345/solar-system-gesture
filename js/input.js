@@ -1,5 +1,6 @@
 import {state} from './state.js';
 import {showContextMessage, hideContextMessage} from './assets.js';
+import {resetView, cyclePlanet} from './focus.js';
 // ========== 窗口大小调整 ==========
 function onWindowResize() {
     state.camera.aspect = window.innerWidth / window.innerHeight;
@@ -42,6 +43,12 @@ function onKeyDown(e) {
     } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         toggleControlMode();
+    } else if (e.key === 'Escape') {
+        e.preventDefault();
+        resetView();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        cyclePlanet(e.key === 'ArrowRight' ? 1 : -1);
     }
 }
 
@@ -66,7 +73,11 @@ function registerResize() {
 function registerContextLoss(renderer) {
     renderer.domElement.addEventListener('webglcontextlost', function (e) {
         e.preventDefault();
-        showContextMessage('图形上下文丢失，正在恢复…（长时间无响应请刷新页面）');
+        var message =
+            window.SSG_I18N && typeof window.SSG_I18N.t === 'function'
+                ? window.SSG_I18N.t('error.contextLost')
+                : '图形上下文丢失，正在恢复…';
+        showContextMessage(message);
     });
     renderer.domElement.addEventListener('webglcontextrestored', function () {
         hideContextMessage();

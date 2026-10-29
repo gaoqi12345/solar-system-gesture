@@ -226,12 +226,47 @@ await runScenario('focus', async (page) => {
     check('注视点跟随目标', within(focused.targetEarthDist, 0, 6), `targetDist=${focused.targetEarthDist?.toFixed(1)}`);
     check('高亮环可见', focused.ringVisible === true);
 
+    // 关闭信息面板应解除聚焦跟随，但保留当前机位（先暂停时间，排除行星公转带来的跟随位移）
+    await page.evaluate(() => window.SSG.time.setPaused(true));
+    await page.waitForTimeout(300);
+    const beforeClose = await readState(page);
+    await page.click('#planet-info-close');
+    await page.waitForTimeout(600);
+    const dismissed = await readState(page);
+    check('关闭面板后隐藏信息', dismissed.planetInfo === null);
+    check('关闭面板后解除聚焦环', dismissed.ringVisible === false);
+    const cameraShift = Math.hypot(
+        dismissed.cameraPos.x - beforeClose.cameraPos.x,
+        dismissed.cameraPos.y - beforeClose.cameraPos.y,
+        dismissed.cameraPos.z - beforeClose.cameraPos.z
+    );
+    check('关闭面板保留当前机位', cameraShift < 0.5, `shift=${cameraShift.toFixed(3)}`);
+
     await page.evaluate(() => window.SSG.camera.resetView());
     await page.waitForTimeout(3000);
     const reset = await readState(page);
     check('复位后注视点回到太阳', within(reset.targetLen, 0, 2), `len=${reset.targetLen?.toFixed(2)}`);
     check('复位后高亮环隐藏', reset.ringVisible === false);
 });
+
+// ---------- 3b. 可分享深链（?focus=&paused=） ----------
+section('深链');
+await runScenario(
+    'deepLink',
+    async (page, logs) => {
+        const state = await waitFor(page, (s) => s.planetInfo === '地球' && s.time?.paused === true, {
+            timeout: 30000,
+        });
+        await page.waitForTimeout(3500);
+        const focused = await readState(page);
+        check('?focus=Earth 自动取景', focused.planetInfo === '地球' && approx(focused.camEarthDist, 50, 12),
+            `${focused.planetInfo} dist=${focused.camEarthDist?.toFixed(1)}`);
+        check('?paused=1 初始暂停', focused.time?.paused === true);
+        check('深链聚焦环可见', focused.ringVisible === true);
+        check('深链页面无请求失败', logs.failed.length === 0, logs.failed[0] || '');
+    },
+    '/?focus=Earth&paused=1&debug=1&gesture=1'
+);
 
 // ---------- 4. 手势开关（隐私）----------
 section('手势开关');
@@ -481,6 +516,20 @@ await runScenario('shortcuts', async (page) => {
     const targetLen = (await readState(page)).targetLen;
     check('R 回到太阳（注视点归零）', within(targetLen, 0, 2), `len=${targetLen}`);
 
+    await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
+    await page.waitForTimeout(1200);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(1000);
+    const nextPlanet = await readState(page);
+    check('→ 切换到下一个行星（火星）', nextPlanet.planetInfo === '火星', String(nextPlanet.planetInfo));
+
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(2500);
+    const escaped = await readState(page);
+    check('Esc 退出聚焦回太阳', within(escaped.targetLen, 0, 2) && escaped.planetInfo === null,
+        `len=${escaped.targetLen} info=${escaped.planetInfo}`);
+
     await page.keyboard.press('g');
     const enabled = await waitFor(page, (s) => s.ssgGesture?.enabled === true, { timeout: 25000 });
     await page.keyboard.press('g');
@@ -519,6 +568,7 @@ await runScenario('reverse', async (page) => {
 
     check('X 切换倒放（速度为负）', reversed.time?.speed < 0, `speed=${reversed.time?.speed}`);
     check('倒放按钮高亮', reversed.reverseActive === true);
+    check('倒放时速度档位按绝对值高亮', reversed.activeSpeed === '1', String(reversed.activeSpeed));
     check('倒放后公转反向', reverseRate < -0.05, `fwd=${forwardRate.toFixed(3)} rev=${reverseRate.toFixed(3)}`);
     check('模拟日期随倒放回退', Number(after.time?.simDays) < Number(before.time?.simDays),
         `${Number(before.time?.simDays).toFixed(2)} → ${Number(after.time?.simDays).toFixed(2)}`);

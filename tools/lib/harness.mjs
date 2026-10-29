@@ -219,6 +219,7 @@ export function readState(page) {
             dateText: document.getElementById('sim-date')?.textContent ?? null,
             dateTitle: document.getElementById('sim-date')?.getAttribute('title') ?? null,
             reverseActive: document.getElementById('time-reverse')?.classList.contains('is-active') ?? null,
+            activeSpeed: document.querySelector('[data-speed].is-active')?.dataset.speed ?? null,
             lang: document.documentElement.lang,
             langButton: document.getElementById('lang-toggle')?.textContent ?? null,
             pauseText: document.getElementById('time-pause')?.textContent ?? null,

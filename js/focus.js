@@ -70,8 +70,15 @@ function showNearestPlanetInfo(now) {
     else hidePlanetInfo();
 }
 
+// 关闭信息面板：同时解除聚焦跟随（保留当前机位，用户可自由环视）
+function dismissFocusAndInfo() {
+    hidePlanetInfo();
+    state.focusRef = null;
+    state.focusTarget = null;
+}
+
 if (planetInfoCloseEl) {
-    planetInfoCloseEl.addEventListener('click', hidePlanetInfo);
+    planetInfoCloseEl.addEventListener('click', dismissFocusAndInfo);
 }
 
 // ========== 点击聚焦行星 ==========

@@ -1,17 +1,5 @@
 import * as THREE from 'three';
-function getInitialScaleMode() {
-    var urlMode = new URLSearchParams(window.location.search).get('scale');
-    if (urlMode === 'real' || urlMode === 'stylized') {
-        try {
-            localStorage.setItem('ssg-scale', urlMode);
-        } catch (e) {}
-        return urlMode;
-    }
-    try {
-        if (localStorage.getItem('ssg-scale') === 'real') return 'real';
-    } catch (e) {}
-    return 'stylized';
-}
+import {getInitialScaleMode} from './data.js';
 var reducedMotion = false;
 try {
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

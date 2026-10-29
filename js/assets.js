@@ -36,6 +36,8 @@ loadManager.onProgress = function (url, loaded, total) {
     window.dispatchEvent(new CustomEvent('ssg-load-progress', {detail: {loaded: loaded, total: total}}));
 };
 loadManager.onLoad = function () {
+    // 供手势模块判断"首屏纹理已完成"，回访用户的手势自动启用会等到这一时刻再开始
+    window.__ssgSceneLoaded = true;
     var loading = document.getElementById('loading');
     if (loading) loading.style.display = 'none';
     window.dispatchEvent(new CustomEvent('ssg-load-done', {detail: {}}));

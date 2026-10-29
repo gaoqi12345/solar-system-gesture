@@ -16,8 +16,44 @@ import {registerPointerHandlers} from './js/focus.js';
 import {dispatchTimeState, dispatchScaleState} from './js/time.js';
 import {startAnimation} from './js/animate.js';
 import {installApi} from './js/api.js';
+function t(key, vars) {
+    return window.SSG_I18N && typeof window.SSG_I18N.t === 'function' ? window.SSG_I18N.t(key, vars) : key;
+}
+function showFatal(message) {
+    var loading = document.getElementById('loading');
+    if (!loading) return;
+    loading.style.display = 'block';
+    loading.textContent = message;
+}
+// three.js r165 只支持 WebGL 2；提前探测，给出中英双语友好提示而不是抛异常
+function supportsWebGL2() {
+    try {
+        var canvas = document.createElement('canvas');
+        var context = canvas.getContext('webgl2');
+        if (!context) return false;
+        var lose = context.getExtension('WEBGL_lose_context');
+        if (lose) lose.loseContext();
+        return true;
+    } catch (error) {
+        return false;
+    }
+}
+// ?focus=Earth&paused=1：可分享的初始视角
+function applyUrlState() {
+    var params = new URLSearchParams(window.location.search);
+    var focus = params.get('focus');
+    if (focus && window.SSG && window.SSG.camera) {
+        var name = focus.charAt(0).toUpperCase() + focus.slice(1).toLowerCase();
+        window.SSG.camera.focusByName(name);
+    }
+    if (params.get('paused') === '1') window.SSG.time.setPaused(true);
+}
 function init() {
     try {
+        if (!supportsWebGL2()) {
+            showFatal(t('error.webgl'));
+            return;
+        }
         state.scene = new THREE.Scene();
         state.scene.background = new THREE.Color(0x000005);
         state.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 3000);
@@ -60,6 +96,7 @@ function init() {
             if (loading) loading.style.display = 'none';
         }, 10000);
         installApi();
+        applyUrlState();
         dispatchTimeState();
         dispatchScaleState();
         startAnimation();
@@ -78,8 +115,7 @@ function init() {
         console.log('太阳系初始化完成');
     } catch (error) {
         console.error('初始化错误:', error);
-        var loading = document.getElementById('loading');
-        if (loading) loading.textContent = '加载失败: ' + error.message;
+        showFatal(t('error.init', {message: error.message}));
     }
 }
 init();

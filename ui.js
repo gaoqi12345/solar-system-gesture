@@ -235,7 +235,7 @@
         for (var i = 0; i < speedButtons.length; i++) {
             var speedButton = speedButtons[i];
             var value = Number(speedButton.getAttribute('data-speed'));
-            var active = isFinite(value) && Math.abs(value - speed) < 0.000001;
+            var active = isFinite(value) && Math.abs(value - Math.abs(speed)) < 0.000001;
             if (active) speedButton.classList.add('is-active');
             else speedButton.classList.remove('is-active');
             speedButton.setAttribute('aria-pressed', active ? 'true' : 'false');

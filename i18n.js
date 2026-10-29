@@ -88,6 +88,10 @@
             'gesture.errorGeneric': '摄像头/模型加载失败',
             'gesture.detectionFailing': '手势检测连续失败',
 
+            'error.webgl': '当前浏览器不支持 WebGL 2，无法显示 3D 场景（请升级浏览器或启用硬件加速）',
+            'error.init': '初始化失败：{message}',
+            'error.contextLost': '图形上下文丢失，正在恢复…（长时间无响应请刷新页面）',
+
             'info.type': '类型',
             'info.distance': '距太阳',
             'info.period': '公转周期',
@@ -197,6 +201,10 @@
             'gesture.errorResolution': 'Camera does not support the requested resolution',
             'gesture.errorGeneric': 'Camera / model failed to load',
             'gesture.detectionFailing': 'Gesture detection keeps failing',
+
+            'error.webgl': 'This browser does not support WebGL 2, so the 3D scene cannot be shown (update the browser or enable hardware acceleration).',
+            'error.init': 'Initialization failed: {message}',
+            'error.contextLost': 'Graphics context lost — restoring… (refresh the page if it stays blank)',
 
             'info.type': 'Type',
             'info.distance': 'Distance',
