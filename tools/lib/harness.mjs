@@ -160,6 +160,27 @@ export function readState(page) {
             camEarthDist: d ? d.camera.position.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetEarthDist: d ? d.controls.target.distanceTo(d.planets[2].planet.getWorldPosition(vec())) : null,
             targetLen: d ? d.controls.target.length() : null,
+            starHash: (() => {
+                if (!d) return null;
+                const points = d.scene.children.find(
+                    (child) => child.type === 'Points' && child.geometry?.attributes?.position
+                );
+                const array = points?.geometry?.attributes?.position?.array;
+                if (!array) return null;
+                let hash = 0;
+                for (let i = 0; i < 36; i++) hash = (hash * 31 + Math.round(array[i] * 1000000)) % 1000000007;
+                return hash;
+            })(),
+            planetAngles: d ? d.planets.map((item) => Number(item.pivot.rotation.y.toFixed(6))) : null,
+            // 自转轴（在行星轨道容器 pivot 的坐标系中）：正确实现下应恒定，不随自转进动
+            planetPoles: d
+                ? d.planets.map((item) => {
+                      const poleWorld = item.planet.localToWorld(new THREE.Vector3(0, 1, 0));
+                      const originWorld = item.planet.getWorldPosition(new THREE.Vector3());
+                      const pole = item.pivot.worldToLocal(poleWorld).sub(item.pivot.worldToLocal(originWorld)).normalize();
+                      return { x: +pole.x.toFixed(4), y: +pole.y.toFixed(4), z: +pole.z.toFixed(4) };
+                  })
+                : null,
         cameraPos: d ? { x: Number(d.camera.position.x.toFixed(2)), y: Number(d.camera.position.y.toFixed(2)), z: Number(d.camera.position.z.toFixed(2)) } : null,
             planetInfo: (() => {
                 const panel = document.getElementById('planet-info');

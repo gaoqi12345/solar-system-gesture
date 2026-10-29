@@ -172,6 +172,7 @@ solar-system-gesture/
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
 | `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
+| `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 
@@ -224,7 +225,8 @@ npm test        # 等价于 node --test "tests/*.test.mjs"
 npm install          # 安装唯一开发依赖 playwright（不会下载浏览器）
 npm run smoke        # 快速档：加载/时间控制/自动取景/手势开关/比例档/后台暂停/上下文恢复
 npm run smoke:long   # 追加"后台 60 秒释放摄像头 → 自动重连"（约多 70 秒）
-npm run check        # 全部 JS 语法检查
+npm run check        # JS 语法检查（23 个文件）+ i18n 键覆盖检查
+npm run check:i18n   # 仅检查 zh/en 字典是否齐全且与代码/HTML 中的键一致
 npm run serve        # 本地静态服务器（默认 8000 端口）
 npm run shots        # 截图到 tools/output/
 npm run preview      # 重新生成 assets/preview.png（README 头图）

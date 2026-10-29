@@ -729,7 +729,63 @@ await runScenario('i18n', async (page) => {
     check('语言切换事件派发', zh.events.some((e) => e.type === 'ssg-lang-state'));
 }, '/?lang=en&debug=1');
 
-// ---------- 19. 后台暂停/恢复 ----------
+// ---------- 19. 确定性 seed（视觉回归基础） ----------
+section('确定性 seed');
+await runScenario(
+    'seed',
+    async (page) => {
+        const loadAndRead = async (url) => {
+            await page.goto(`${server.url}${url}`, { waitUntil: 'load', timeout: 30000 });
+            await waitFor(page, (s) => s.starHash !== null, { timeout: 30000 });
+            await page.waitForTimeout(500);
+            return readState(page);
+        };
+        const seededA = await loadAndRead('/?seed=7&nogesture=1&debug=1');
+        const seededB = await loadAndRead('/?seed=7&nogesture=1&debug=1');
+        check('相同 seed：星空分布一致', seededA.starHash === seededB.starHash, `${seededA.starHash} vs ${seededB.starHash}`);
+        const plainA = await loadAndRead('/?nogesture=1&debug=1');
+        const plainB = await loadAndRead('/?nogesture=1&debug=1');
+        check('无 seed：随机分布不同', plainA.starHash !== plainB.starHash, `${plainA.starHash} vs ${plainB.starHash}`);
+    },
+    '/?nogesture=1&debug=1'
+);
+
+// ---------- 20. 性能预算（宽松阈值，捕捉灾难性回归） ----------
+section('性能预算');
+await runScenario('perf', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.waitForTimeout(4000);
+    const state = await readState(page);
+    const fps = Number(String(state.fps || '').replace(/[^0-9.]/g, '')) || 0;
+    check('帧率 ≥ 25（软件渲染环境）', fps >= 25, `fps=${fps}`);
+    check('单帧检测耗时 ≤ 20ms', (state.gesture?.detectMs ?? 99) <= 20, `detectMs=${state.gesture?.detectMs}`);
+});
+
+// ---------- 21. 自转轴稳定性（倾斜组） ----------
+section('自转轴');
+await runScenario('tilt', async (page) => {
+    await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+    await page.waitForTimeout(1500);
+    const before = await readState(page);
+    await page.waitForTimeout(2500);
+    const after = await readState(page);
+    let worst = 1;
+    let worstName = '';
+    for (let i = 0; i < before.planetPoles.length; i++) {
+        const a = before.planetPoles[i];
+        const b = after.planetPoles[i];
+        const dot = a.x * b.x + a.y * b.y + a.z * b.z;
+        if (dot < worst) {
+            worst = dot;
+            worstName = (before.moons?.[i]?.name) || String(i);
+        }
+    }
+    check('极点不随自转进动（倾斜组生效）', worst > 0.999, `min dot=${worst.toFixed(6)} ${worstName}`);
+    const uranus = before.planetPoles[6];
+    check('天王星轴向 ≈98°（|y| 很小）', uranus && Math.abs(uranus.y) < 0.25, `pole.y=${uranus?.y}`);
+});
+
+// ---------- 22. 后台暂停/恢复 ----------
 section('后台暂停');
 await runScenario('visibility', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });

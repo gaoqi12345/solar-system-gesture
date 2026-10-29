@@ -78,4 +78,4 @@ const state = {
         moonScale: new THREE.Vector3(),
     },
 };
-export {THREE, state, getInitialScaleMode};
+export { state, getInitialScaleMode };

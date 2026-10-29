@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import {state} from './state.js';
-import {TEXTURES, PLANETS, DEMO_MOONS, PLANET_REAL_DATA, TIME_SCALE, clampNum} from './data.js';
+import {
+    TEXTURES,
+    PLANETS,
+    DEMO_MOONS,
+    PLANET_REAL_DATA,
+    TIME_SCALE,
+    clampNum,
+    random,
+} from './data.js';
 import {loadTexture} from './assets.js';
 import {createLabel} from './labels.js';
 var noiseGLSL = `
@@ -316,7 +324,7 @@ function createMoonSystem(data, geometry) {
         moonSystem.add(orbitLine);
 
         var moonPivot = new THREE.Object3D();
-        moonPivot.rotation.y = Math.random() * Math.PI * 2;
+        moonPivot.rotation.y = random() * Math.PI * 2;
         var moonMesh = new THREE.Mesh(
             geometry,
             new THREE.MeshStandardMaterial({
@@ -357,7 +365,7 @@ function createPlanets() {
     PLANETS.forEach(function (data) {
         // 轨道容器（随机起始角，避免八颗行星初始排成一条线）
         var pivot = new THREE.Object3D();
-        pivot.rotation.y = Math.random() * Math.PI * 2;
+        pivot.rotation.y = random() * Math.PI * 2;
         state.scene.add(pivot);
 
         // 行星材质 - 按类型差异化
@@ -371,11 +379,15 @@ function createPlanets() {
         });
 
         // 创建行星
+        // 自转轴倾斜用父组承载：行星绕自身 Y 轴自转，避免欧拉叠加导致极点绕世界 Y 轴进动
+        var tiltGroup = new THREE.Object3D();
+        tiltGroup.rotation.z = data.tilt;
+        pivot.add(tiltGroup);
+
         var planet = new THREE.Mesh(geometry, material);
         planet.scale.setScalar(data.size);
         planet.position.x = data.distance;
-        planet.rotation.z = data.tilt;
-        pivot.add(planet);
+        tiltGroup.add(planet);
 
         // 加载纹理
         if (data.texture) {
@@ -409,8 +421,7 @@ function createPlanets() {
             cloudsMesh = new THREE.Mesh(cloudsGeometry, cloudsMaterial);
             cloudsMesh.scale.setScalar(data.size);
             cloudsMesh.position.x = data.distance;
-            cloudsMesh.rotation.z = data.tilt;
-            pivot.add(cloudsMesh);
+            tiltGroup.add(cloudsMesh);
 
             loadTexture(data.clouds).then(function (texture) {
                 if (!texture) return;
@@ -456,8 +467,7 @@ function createPlanets() {
             atmosphereMesh = new THREE.Mesh(atmosphereGeometry, atmosphereMaterial);
             atmosphereMesh.scale.setScalar(data.size);
             atmosphereMesh.position.x = data.distance;
-            atmosphereMesh.rotation.z = data.tilt;
-            pivot.add(atmosphereMesh);
+            tiltGroup.add(atmosphereMesh);
         }
 
         // 土星环（内外两圈 + 卡西尼缝，顶点色 + 着色器光照）
@@ -603,7 +613,7 @@ function createOrbits() {
             opacity: 0.9,
         });
         var dot = new THREE.Mesh(dotGeo, dotMat);
-        var dotAngle = Math.random() * Math.PI * 2;
+        var dotAngle = random() * Math.PI * 2;
         dot.position.set(Math.cos(dotAngle) * data.distance, 0, Math.sin(dotAngle) * data.distance);
         state.scene.add(dot);
 
@@ -613,7 +623,7 @@ function createOrbits() {
             mesh: dot,
             distance: data.distance,
             angle: dotAngle,
-            speed: 0.08 + Math.random() * 0.06, // 每行星不同速度
+            speed: 0.08 + random() * 0.06, // 每行星不同速度
         };
     });
 }
@@ -626,9 +636,9 @@ function createStarField() {
 
     for (var i = 0; i < starCount; i++) {
         var i3 = i * 3;
-        var radius = 600 + Math.random() * 800;
-        var theta = Math.random() * Math.PI * 2;
-        var phi = Math.acos(2 * Math.random() - 1);
+        var radius = 600 + random() * 800;
+        var theta = random() * Math.PI * 2;
+        var phi = Math.acos(2 * random() - 1);
 
         positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
         positions[i3 + 1] = radius * Math.sin(phi) * Math.sin(theta);

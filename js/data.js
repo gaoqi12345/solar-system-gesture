@@ -163,6 +163,27 @@ function numParam(name, def) {
 function clampNum(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
+// ========== 可复现随机（?seed=123）==========
+// 用于行星/卫星/轨道粒子/星空的初始分布；不传 seed 时退回 Math.random（每次刷新不同）
+var RANDOM_SEED = (function () {
+    var raw = new URLSearchParams(window.location.search).get('seed');
+    if (raw === null) return null;
+    var n = Number(raw);
+    return Number.isFinite(n) ? n >>> 0 : null;
+})();
+function createRandom(seed) {
+    if (seed === null) return Math.random;
+    var state = seed || 1;
+    return function () {
+        // mulberry32
+        state = (state + 0x6d2b79f5) >>> 0;
+        var t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+var random = createRandom(RANDOM_SEED);
 var CONFIG = {
     rotSens: numParam('sens', 3.5), // 手掌旋转灵敏度
     moveSpeed: numParam('speed', 45), // 前进/后退速度（单位/秒）
@@ -202,6 +223,8 @@ export {
     CONFIG,
     numParam,
     clampNum,
+    random,
+    RANDOM_SEED,
     getInitialScaleMode,
     SUN_RADIUS,
     TIME_SCALE,
