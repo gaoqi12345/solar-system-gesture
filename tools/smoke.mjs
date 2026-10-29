@@ -43,8 +43,8 @@ async function measureAngleRate(page, ms) {
     return (after.earthAngle - before.earthAngle) / (ms / 1000);
 }
 
-async function runScenario(name, fn, url = '/?debug=1') {
-    const { context, page, logs, close } = await openPage(browser);
+async function runScenario(name, fn, url = '/?debug=1', pageOptions = {}) {
+    const { context, page, logs, close } = await openPage(browser, pageOptions);
     try {
         await page.goto(server.url + url, { waitUntil: 'load', timeout: 30000 });
         await fn(page, logs);
@@ -82,6 +82,63 @@ await runScenario('load', async (page) => {
     check('手势 HUD 元素存在', state.els.hud === true);
     check('debug 模式保留调试状态栏（HUD 有内容时不隐藏）', state.statusVisible === true, `visible=${state.statusVisible}`);
 });
+
+// ---------- 1b. 纹理 LOD ----------
+section('纹理 LOD');
+const textureFailed = (logs) => logs.failed.filter((line) => line.includes('/textures/'));
+await runScenario(
+    'textureDesktop',
+    async (page, logs) => {
+        const state = await waitFor(
+            page,
+            (s) => s.textureTier !== null && s.events.some((e) => e.type === 'ssg-load-done'),
+            { timeout: 30000 }
+        );
+        const urls = state.textureUrls || [];
+        check('桌面默认 2K 纹理', state.textureTier === '2k', String(state.textureTier));
+        check(
+            '桌面纹理全部走 textures/2k_',
+            urls.length >= 11 && urls.every((url) => url.includes('/textures/2k_')),
+            `${urls.length}:${urls[0] || '-'}`
+        );
+        check('桌面纹理无加载失败', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');
+    },
+    '/?nogesture=1&debug=1'
+);
+await runScenario(
+    'textureForce1k',
+    async (page) => {
+        const state = await waitFor(
+            page,
+            (s) => s.textureTier !== null && s.events.some((e) => e.type === 'ssg-load-done'),
+            { timeout: 30000 }
+        );
+        const urls = state.textureUrls || [];
+        check('?tex=1k 强制 1K 纹理', state.textureTier === '1k' && urls.length >= 11, `${state.textureTier}:${urls.length}`);
+        check('?tex=1k 请求全部在 textures/1k/', urls.every((url) => url.startsWith('/textures/1k/')), urls[0] || '-');
+    },
+    '/?nogesture=1&debug=1&tex=1k'
+);
+await runScenario(
+    'textureMobile',
+    async (page, logs) => {
+        const state = await waitFor(
+            page,
+            (s) => s.textureTier !== null && s.events.some((e) => e.type === 'ssg-load-done'),
+            { timeout: 30000 }
+        );
+        const urls = state.textureUrls || [];
+        check('移动端自动选择 1K 纹理', state.textureTier === '1k', String(state.textureTier));
+        check(
+            '移动端纹理全部在 textures/1k/',
+            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/')),
+            `${urls.length}:${urls[0] || '-'}`
+        );
+        check('移动端纹理无 404', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');
+    },
+    '/?nogesture=1&debug=1',
+    { viewport: { width: 932, height: 430 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }
+);
 
 // ---------- 2. 时间控制 ----------
 section('时间控制');

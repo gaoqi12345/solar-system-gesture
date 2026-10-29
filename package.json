@@ -15,7 +15,9 @@
     "smoke": "node tools/smoke.mjs",
     "smoke:long": "node tools/smoke.mjs --long",
     "shots": "node tools/shots.mjs",
-    "preview": "node tools/preview.mjs"
+    "preview": "node tools/preview.mjs",
+    "visual": "node tools/visual-baseline.mjs",
+    "visual:check": "node tools/visual-baseline.mjs --check"
   },
   "devDependencies": {
     "playwright": "^1.48.0"

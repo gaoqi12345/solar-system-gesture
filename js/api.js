@@ -1,6 +1,7 @@
 import {state} from './state.js';
 import {setSpeed, togglePause, setPaused, toggleReverse, getSimDays, setScaleMode} from './time.js';
 import {focusByName, resetView} from './focus.js';
+import {TEXTURE_TIER} from './assets.js';
 function installApi() {
     window.SSG = {
         time: {
@@ -13,6 +14,7 @@ function installApi() {
             },
         },
         camera: {focusByName: focusByName, resetView: resetView},
+        texture: {tier: TEXTURE_TIER},
         gesture: {
             enable: function () {
                 if (window.ssgGesture && typeof window.ssgGesture.enable === 'function')

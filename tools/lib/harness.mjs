@@ -74,8 +74,8 @@ export async function launchBrowser() {
 const BENIGN_CONSOLE = [/Created TensorFlow Lite XNNPACK delegate/i, /TFLite.*delegate/i];
 
 // 打开页面并采集控制台错误 / 页面异常 / 请求失败；同时把关键事件收集到 window.__ssgEvents
-export async function openPage(browser, { viewport = { width: 1280, height: 720 } } = {}) {
-    const context = await browser.newContext({ permissions: ['camera'], viewport });
+export async function openPage(browser, { viewport = { width: 1280, height: 720 }, isMobile = false, hasTouch = false, deviceScaleFactor = 1 } = {}) {
+    const context = await browser.newContext({ permissions: ['camera'], viewport, isMobile, hasTouch, deviceScaleFactor });
     await context.addInitScript(() => {
         // 冒烟脚本默认中文：避免无头环境 navigator.language=en-US 影响既有中文断言（?lang= 仍然优先）
         try {
@@ -141,6 +141,17 @@ export function readState(page) {
                 seq: g.seq, detectMs: Number(g.detectMs) || 0, confidence: Number(g.confidence) || 0,
                 classifier: g.classifier || null, modelCategory: g.modelCategory || null
             } : null,
+            textureTier: window.SSG?.texture?.tier ?? null,
+            textureUrls: (() => {
+                try {
+                    return performance.getEntriesByType('resource')
+                        .map((entry) => entry.name)
+                        .filter((name) => name.includes('/textures/'))
+                        .map((name) => new URL(name).pathname);
+                } catch (error) {
+                    return null;
+                }
+            })(),
             ssgGesture: window.ssgGesture ? { enabled: window.ssgGesture.isEnabled(), ready: window.ssgGesture.isReady() } : null,
             videoStreaming: !!byId('gesture-video')?.srcObject,
             status: text('gesture-status'),

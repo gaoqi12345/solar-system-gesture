@@ -94,9 +94,14 @@ solar-system-gesture/
 ├── js/                     # Three.js 场景与交互模块（ESM，单向依赖）
 │   ├── data.js             # 行星/卫星/太阳数据、纹理表、URL 配置
 │   ├── state.js            # 单一可变状态容器（场景对象/手势/时间/比例/画质/临时向量）
-│   ├── assets.js           # 纹理加载（LoadingManager + 进度事件）与上下文提示
+│   ├── assets.js           # 纹理加载（LoadingManager + 进度事件 + 1K/2K LOD）与上下文提示
 │   ├── labels.js           # 行星标签（Canvas 文字、i18n 重绘）
-│   ├── scene.js            # 太阳/行星/卫星/轨道/星空/光晕/高亮环/灯光
+│   ├── sun.js              # 日晕着色器、太阳、镜头光晕
+│   ├── planets.js          # 行星、土星环、卫星系统（含卫星轨道半径）
+│   ├── orbits.js           # 轨道线与流动粒子
+│   ├── stars.js            # 星空（15000 点）
+│   ├── focus-ring.js       # 聚焦目标高亮环
+│   ├── lights.js           # 环境光与太阳点光源
 │   ├── panels.js           # 行星/太阳/卫星信息面板（i18n）
 │   ├── focus.js            # 聚焦跟随、点击拾取、最近目标、行星切换
 │   ├── time.js             # 时间（暂停/倍速/倒放/模拟日期）与比例档
@@ -114,12 +119,15 @@ solar-system-gesture/
 │   └── gesture-core.test.mjs   # 手势逻辑单元测试（node --test）
 ├── tools/                  # 开发与验证工具（零构建友好，Node 脚本）
 │   ├── smoke.mjs           # 浏览器冒烟测试（假摄像头 + 断言）
+│   ├── visual-baseline.mjs # 视觉回归：canvas 截图 + 像素对比
+│   ├── baseline/           # 视觉基线（3 个视角的 PNG）
 │   ├── shots.mjs           # 截图（桌面/移动端/加载中）
 │   ├── preview.mjs         # 重新生成 assets/preview.png
 │   ├── check.mjs           # 全部 JS 语法检查
 │   ├── serve.mjs           # 本地静态服务器
 │   └── lib/harness.mjs     # 服务器/浏览器/状态读取共享库
-├── textures/               # 行星纹理贴图
+├── textures/               # 行星纹理贴图（2K 原始）
+│   ├── 1k/                 # 1K 派生纹理（移动端 LOD，约 0.7MB）
 │   ├── 2k_sun.jpg
 │   ├── 2k_earth_daymap.jpg
 │   ├── 2k_earth_clouds.jpg
@@ -174,6 +182,13 @@ solar-system-gesture/
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
 | `classifier` | `model` | 手势分类器（当前固定为官方 GestureRecognizer） |
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
+| `tex` | 自动 | `1k` / `2k` 强制纹理档位；默认移动端（`pointer: coarse`）或内存 ≤2GB 用 1K |
+
+`sens=3.5` 与 `speed=45` 为推荐的舒适默认值（旋转跟手且不飘，移动速度与视距自适应配合）；偏好更灵敏/更快时再通过 URL 覆盖。
+
+## 纹理 LOD
+
+`textures/` 下为 2K 原始贴图（合计约 5.7MB）；`textures/1k/` 为同名 1K 派生贴图（合计约 0.7MB，1/8 流量）。加载器按设备自动选择：`pointer: coarse`（触屏/移动端）或 `navigator.deviceMemory <= 2` 时请求 `textures/1k/`，其余请求 2K；`?tex=1k|2k` 可强制指定。路径改写集中在 `js/assets.js` 的 `texturePath()`。
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 
@@ -226,12 +241,16 @@ npm test        # 等价于 node --test "tests/*.test.mjs"
 npm install          # 安装唯一开发依赖 playwright（不会下载浏览器）
 npm run smoke        # 快速档：加载/时间控制/自动取景/手势开关/比例档/后台暂停/上下文恢复
 npm run smoke:long   # 追加"后台 60 秒释放摄像头 → 自动重连"（约多 70 秒）
-npm run check        # JS 语法检查（23 个文件）+ i18n 键覆盖检查
+npm run check        # JS 语法检查（29 个文件）+ i18n 键覆盖检查
 npm run check:i18n   # 仅检查 zh/en 字典是否齐全且与代码/HTML 中的键一致
 npm run serve        # 本地静态服务器（默认 8000 端口）
 npm run shots        # 截图到 tools/output/
 npm run preview      # 重新生成 assets/preview.png（README 头图）
+npm run visual        # 生成/更新视觉基线 tools/baseline/*.png（全景/地球/土星）
+npm run visual:check  # 与基线做像素对比（变化像素 ≤1%，平均通道差 ≤1）
 ```
+
+- 视觉基线的确定性来源：`?seed=7&scale=stylized&noadapt=1`、暂停后冻结 `requestAnimationFrame`、固定行星/卫星角度与相机、`pixelRatio=1`；镜头光晕因跨帧平滑而隐藏。基线变更需人工确认后再 `npm run visual` 覆盖。
 
 - 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium；
 - 冒烟脚本自带静态服务器与**假摄像头**（`--use-fake-device-for-media-stream`），不会调用真实摄像头，也不需要 GPU；
