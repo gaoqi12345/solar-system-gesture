@@ -27,6 +27,15 @@ package-lock.json
 
 # Test / tooling output
 tools/output/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+
+# Local scratch files (never commit)
+/s1.txt
+/sl.txt
+/*.local.*
 
 # Build output
 dist/
