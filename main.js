@@ -5,15 +5,12 @@ import {FlyControls} from 'three/addons/controls/FlyControls.js';
 window.THREE = THREE;
 import {state} from './js/state.js';
 import {CONFIG} from './js/data.js';
-import {
-    addLights,
-    createSun,
-    createLensFlare,
-    createPlanets,
-    createOrbits,
-    createStarField,
-    createFocusRing,
-} from './js/scene.js';
+import {createSun, createLensFlare} from './js/sun.js';
+import {createPlanets} from './js/planets.js';
+import {createOrbits} from './js/orbits.js';
+import {createStarField} from './js/stars.js';
+import {createFocusRing} from './js/focus-ring.js';
+import {addLights} from './js/lights.js';
 import {registerKeyboard, registerResize, registerContextLoss} from './js/input.js';
 import {registerPointerHandlers} from './js/focus.js';
 import {dispatchTimeState, dispatchScaleState} from './js/time.js';

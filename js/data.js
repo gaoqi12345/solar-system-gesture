@@ -12,7 +12,8 @@ const TEXTURES = {
     uranus: 'textures/2k_uranus.jpg',
     neptune: 'textures/2k_neptune.jpg',
 };
-// ========== 行星数据 ==========
+// ========== 行星数据（视觉参数 + 真实天文数据，单源）==========
+// real: AU / 地球年 / km；typeKey 对应 i18n 的 type.rocky / type.gas / type.ice
 const PLANETS = [
     {
         name: 'Mercury',
@@ -22,6 +23,7 @@ const PLANETS = [
         period: 1.2,
         tilt: 0.03,
         rotationSpeed: 0.002,
+        real: { distAU: 0.387, periodY: 0.241, radiusKm: 2440, massKg: '3.30×10²³', moons: 0, typeKey: 'type.rocky' },
     },
     {
         name: 'Venus',
@@ -32,6 +34,7 @@ const PLANETS = [
         period: 3.0,
         tilt: 2.64,
         rotationSpeed: -0.0008,
+        real: { distAU: 0.723, periodY: 0.615, radiusKm: 6052, massKg: '4.87×10²⁴', moons: 0, typeKey: 'type.rocky' },
     },
     {
         name: 'Earth',
@@ -43,6 +46,7 @@ const PLANETS = [
         period: 5.0,
         tilt: 0.41,
         rotationSpeed: 0.006,
+        real: { distAU: 1.0, periodY: 1.0, radiusKm: 6371, massKg: '5.97×10²⁴', moons: 1, typeKey: 'type.rocky' },
     },
     {
         name: 'Mars',
@@ -52,6 +56,7 @@ const PLANETS = [
         period: 9.0,
         tilt: 0.44,
         rotationSpeed: 0.006,
+        real: { distAU: 1.524, periodY: 1.881, radiusKm: 3390, massKg: '6.42×10²³', moons: 2, typeKey: 'type.rocky' },
     },
     {
         name: 'Jupiter',
@@ -61,6 +66,7 @@ const PLANETS = [
         period: 11.86,
         tilt: 0.05,
         rotationSpeed: 0.012,
+        real: { distAU: 5.203, periodY: 11.86, radiusKm: 69911, massKg: '1.90×10²⁷', moons: 95, typeKey: 'type.gas' },
     },
     {
         name: 'Saturn',
@@ -71,6 +77,7 @@ const PLANETS = [
         period: 29.46,
         tilt: 0.47,
         rotationSpeed: 0.01,
+        real: { distAU: 9.537, periodY: 29.46, radiusKm: 58232, massKg: '5.68×10²⁶', moons: 146, typeKey: 'type.gas' },
     },
     {
         name: 'Uranus',
@@ -80,6 +87,7 @@ const PLANETS = [
         period: 84.01,
         tilt: 1.71,
         rotationSpeed: 0.008,
+        real: { distAU: 19.19, periodY: 84.01, radiusKm: 25362, massKg: '8.68×10²⁵', moons: 28, typeKey: 'type.ice' },
     },
     {
         name: 'Neptune',
@@ -89,6 +97,7 @@ const PLANETS = [
         period: 164.8,
         tilt: 0.49,
         rotationSpeed: 0.007,
+        real: { distAU: 30.07, periodY: 164.8, radiusKm: 24622, massKg: '1.02×10²⁶', moons: 16, typeKey: 'type.ice' },
     },
 ];
 
@@ -122,17 +131,8 @@ const PLANET_NAMES_CN = {
     Uranus: '天王星',
     Neptune: '海王星',
 };
-// 行星真实天文数据（AU / 地球年 / km）
-var PLANET_REAL_DATA = {
-    Mercury: {distAU: 0.387, periodY: 0.241, radiusKm: 2440, massKg: '3.30×10²³', moons: 0, type: '岩石行星'},
-    Venus: {distAU: 0.723, periodY: 0.615, radiusKm: 6052, massKg: '4.87×10²⁴', moons: 0, type: '岩石行星'},
-    Earth: {distAU: 1.0, periodY: 1.0, radiusKm: 6371, massKg: '5.97×10²⁴', moons: 1, type: '岩石行星'},
-    Mars: {distAU: 1.524, periodY: 1.881, radiusKm: 3390, massKg: '6.42×10²³', moons: 2, type: '岩石行星'},
-    Jupiter: {distAU: 5.203, periodY: 11.86, radiusKm: 69911, massKg: '1.90×10²⁷', moons: 95, type: '气态巨行星'},
-    Saturn: {distAU: 9.537, periodY: 29.46, radiusKm: 58232, massKg: '5.68×10²⁶', moons: 146, type: '气态巨行星'},
-    Uranus: {distAU: 19.19, periodY: 84.01, radiusKm: 25362, massKg: '8.68×10²⁵', moons: 28, type: '冰巨行星'},
-    Neptune: {distAU: 30.07, periodY: 164.8, radiusKm: 24622, massKg: '1.02×10²⁶', moons: 16, type: '冰巨行星'},
-};
+// 行星真实天文数据已合并进 PLANETS[].real（单源）
+
 // 太阳数据（简介 + 关键参数）
 var SUN_DATA = {
     name: 'Sun',
@@ -144,16 +144,6 @@ var SUN_DATA = {
     intro:
         '太阳是太阳系的中心天体，质量占太阳系总质量的 99.86%，' +
         '核心进行着氢聚变反应，不断向外辐射光和热，是地球生命赖以生存的能量来源。',
-};
-const PLANET_TYPE_KEYS = {
-    Mercury: 'type.rocky',
-    Venus: 'type.rocky',
-    Earth: 'type.rocky',
-    Mars: 'type.rocky',
-    Jupiter: 'type.gas',
-    Saturn: 'type.gas',
-    Uranus: 'type.ice',
-    Neptune: 'type.ice',
 };
 function numParam(name, def) {
     var raw = new URLSearchParams(window.location.search).get(name);
@@ -217,9 +207,7 @@ export {
     DEMO_MOONS,
     DEMO_MOON_NAMES,
     PLANET_NAMES_CN,
-    PLANET_REAL_DATA,
     SUN_DATA,
-    PLANET_TYPE_KEYS,
     CONFIG,
     numParam,
     clampNum,

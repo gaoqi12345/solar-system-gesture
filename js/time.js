@@ -1,11 +1,6 @@
 import {state} from './state.js';
 import {PLANETS, TIME_SCALE, SIM_SECONDS_PER_YEAR, clampNum} from './data.js';
-function getMoonOrbitRadius(size, count, index) {
-    var lo = 2.0;
-    var hi = Math.max(lo * 2.0, Math.min(4.6, 50 / size));
-    var t = count === 1 ? 0.65 : index / (count - 1);
-    return lo * Math.pow(hi / lo, t);
-}
+import {getMoonOrbitRadius} from './planets.js';
 function simDelta(delta) {
     return state.time.paused ? 0 : delta * state.time.speed;
 }

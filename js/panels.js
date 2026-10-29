@@ -1,5 +1,5 @@
 import {state} from './state.js';
-import {SUN_DATA, PLANET_REAL_DATA, DEMO_MOONS} from './data.js';
+import {SUN_DATA, DEMO_MOONS} from './data.js';
 import {planetDisplayName, refreshPlanetLabels} from './labels.js';
 // ========== 行星信息面板 ==========
 var planetInfoEl = document.getElementById('planet-info');
@@ -56,14 +56,9 @@ function showPlanetInfo(data) {
     if (data.name === 'Sun') {
         renderSunInfo();
     } else {
-        var info = PLANET_REAL_DATA[data.name];
+        var info = data.real;
         if (info) {
-            var typeKey =
-                data.name === 'Jupiter' || data.name === 'Saturn'
-                    ? 'type.gas'
-                    : data.name === 'Uranus' || data.name === 'Neptune'
-                      ? 'type.ice'
-                      : 'type.rocky';
+            var typeKey = info.typeKey;
             var periodText =
                 info.periodY < 1
                     ? Math.round(info.periodY * 365.25) + ' ' + t('unit.days')
