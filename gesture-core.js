@@ -254,11 +254,12 @@ export class PairMatcher {
 }
 
 export class SwipeDetector {
-    constructor({ minDx = 0.22, maxDyRatio = 0.55, windowMs = 320, cooldownMs = 900 } = {}) {
+    constructor({ minDx = 0.22, maxDyRatio = 0.55, windowMs = 320, cooldownMs = 900, minSpeed = 0.8 } = {}) {
         this.minDx = minDx;
         this.maxDyRatio = maxDyRatio;
         this.windowMs = windowMs;
         this.cooldownMs = cooldownMs;
+        this.minSpeed = minSpeed; // 屏幕宽度/秒：过滤"慢速大位移"（例如缓慢平移手掌）
         this.reset();
     }
 
@@ -271,9 +272,10 @@ export class SwipeDetector {
         const span = nowMs - first.time;
         const dx = x - first.x;
         const dy = y - first.y;
+        const speed = span > 0 ? Math.abs(dx) / (span / 1000) : 0;
         const cooldownReady = this.lastTrigger === null || nowMs - this.lastTrigger >= this.cooldownMs;
         if (span >= 60 && Math.abs(dx) >= this.minDx &&
-            Math.abs(dy) <= Math.abs(dx) * this.maxDyRatio && cooldownReady) {
+            Math.abs(dy) <= Math.abs(dx) * this.maxDyRatio && speed >= this.minSpeed && cooldownReady) {
             const dir = dx > 0 ? 1 : -1;
             this.samples = [];
             this.lastTrigger = nowMs;
@@ -373,4 +375,68 @@ export class CategoryGate {
         this.current = 'unknown';
         this.score = 0;
     }
+}
+
+// ========== 自适应辅助 ==========
+// 掌心活动范围自适应：滑动窗口的 5%~95% 分位估计用户实际摆动幅度，
+// 输出增量放大系数（窄范围放大、大范围缩小），避免"灵敏度因人而异"
+export class AutoRange {
+    constructor({ size = 60, minSpan = 0.2, refSpan = 0.5, minAmp = 0.5, maxAmp = 2.5, warmup = 15 } = {}) {
+        this.size = size;
+        this.minSpan = minSpan;
+        this.refSpan = refSpan;
+        this.minAmp = minAmp;
+        this.maxAmp = maxAmp;
+        this.warmup = warmup;
+        this.reset();
+    }
+
+    update(x) {
+        if (Number.isFinite(x)) {
+            this.samples.push(x);
+            if (this.samples.length > this.size) this.samples.shift();
+        }
+        if (this.samples.length < this.warmup) {
+            this.amp = 1;
+            return this.amp;
+        }
+        const sorted = this.samples.slice().sort((a, b) => a - b);
+        const pick = (p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)))];
+        const span = Math.max(this.minSpan, pick(0.95) - pick(0.05));
+        this.amp = clamp(this.refSpan / span, this.minAmp, this.maxAmp);
+        return this.amp;
+    }
+
+    reset() {
+        this.samples = [];
+        this.amp = 1;
+    }
+}
+
+// 掌心朝向：返回|法线 z 分量|，越接近 1 表示掌面正对镜头（旋转最可靠）
+export function palmFacing(lm) {
+    const wrist = lm[IDX.WRIST];
+    const indexMcp = lm[5];
+    const pinkyMcp = lm[17];
+    const ax = indexMcp.x - wrist.x;
+    const ay = indexMcp.y - wrist.y;
+    const az = (indexMcp.z || 0) - (wrist.z || 0);
+    const bx = pinkyMcp.x - wrist.x;
+    const by = pinkyMcp.y - wrist.y;
+    const bz = (pinkyMcp.z || 0) - (wrist.z || 0);
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len < 1e-6) return 0;
+    return Math.abs(nz) / len;
+}
+
+// 前进/后退速度：距离越远越快（30~90 单位/秒），持续按住最多再提升 1 倍（holdSec 0~2 秒）
+// speedScale 用于 ?speed= 覆盖（默认 45 对应 1×）
+export function adaptiveMoveSpeed(distance, holdSec, speedScale = 1) {
+    const base = clamp(0.12 * (Number.isFinite(distance) ? distance : 0), 30, 90);
+    const hold = clamp(Number.isFinite(holdSec) ? holdSec : 0, 0, 2);
+    const scale = Number.isFinite(speedScale) && speedScale > 0 ? speedScale : 1;
+    return base * scale * (1 + hold / 2);
 }

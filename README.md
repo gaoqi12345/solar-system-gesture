@@ -127,7 +127,7 @@ solar-system-gesture/
 │   └── ...
 └── vendor/                 # 第三方库
     ├── three/              # Three.js r165（ESM + import map；addons/ 下为 OrbitControls/FlyControls）
-    └── mediapipe/          # MediaPipe：wasm + hand_landmarker.task（7.6MB）+ gesture_recognizer.task（8MB）
+    └── mediapipe/          # MediaPipe：wasm + gesture_recognizer.task（8MB）
 ```
 
 ## 技术栈
@@ -151,7 +151,7 @@ solar-system-gesture/
 | 👍 竖拇指 | 重置视图 | 注视点回到太阳并关闭信息面板 |
 | ↔️ 滑动 | 切换行星 | 指出/握拳时左右快速滑动：左滑下一个、右滑上一个（1.5 秒内不重复触发） |
 
-识别流程：MediaPipe **GestureRecognizer**（官方手势分类，输出 21 关键点 + 类别 + 分数）→ 类别分数滞回门控（进入 0.6 / 退出 0.45）→ 按手势时间稳定（80~200ms 门槛）→ 写入 `window.gestureState` 供 `main.js` 消费；捏合 / 滑动 / 双手旋转仍由几何检测器（`PinchTracker` / `SwipeDetector` / `DialDetector`）计算，与官方类别互补；每个检测样本只应用一次（`seq`），位移按样本间隔计算，与渲染帧率无关。`?classifier=legacy` 可回退到纯关键点启发式（模型加载失败时也会自动回退）。
+识别流程：MediaPipe **GestureRecognizer**（官方手势分类，输出 21 关键点 + 类别 + 分数）→ 类别分数滞回门控（进入 0.6 / 退出 0.45）→ 按手势时间稳定（80~200ms 门槛）→ 写入 `window.gestureState` 供 `main.js` 消费；捏合 / 滑动 / 双手旋转由几何检测器（`PinchTracker` / `SwipeDetector` / `DialDetector`）计算，与官方类别互补；掌心活动范围自动适配（滑动分位放大）并对边缘死区与掌心侧向做增量冻结；每个检测样本只应用一次（`seq`），位移按样本间隔计算，与渲染帧率无关。
 
 ## 参数调优（URL 参数）
 
@@ -160,7 +160,7 @@ solar-system-gesture/
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `sens` | 3.5 | 手掌旋转灵敏度 |
-| `speed` | 45 | 前进/后退速度（单位/秒） |
+| `speed` | 45 | 前进/后退速度基准（实际按到注视点距离 30~90 自适应，持续按住最多 ×2；该值作为倍率基准） |
 | `edge` | 0.8 | 掌心边缘死区（超出后暂停旋转） |
 | `mincutoff` | 1.0 | One Euro 最小截止频率（越小越稳，越大越跟手） |
 | `beta` | 0.01 | One Euro 速度系数（越大快速移动越跟手） |
@@ -172,7 +172,7 @@ solar-system-gesture/
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
 | `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
-| `classifier` | `model` | `legacy` 回退到纯关键点启发式（官方模型不可用时自动回退） |
+| `classifier` | `model` | 手势分类器（当前固定为官方 GestureRecognizer） |
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。

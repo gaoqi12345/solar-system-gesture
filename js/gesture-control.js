@@ -3,6 +3,7 @@ import {CONFIG, clampNum, SUN_DATA} from './data.js';
 import {findNearestInFront, cyclePlanet, resetView} from './focus.js';
 import {showPlanetInfo, hidePlanetInfo} from './panels.js';
 import {stepTimeSpeed} from './time.js';
+import {adaptiveMoveSpeed} from '../gesture-core.js';
 function applyGestureControl(gs) {
     if (gs.seq === state.gesture.lastSeq) return; // 同一检测样本不重复应用
     state.gesture.lastSeq = gs.seq;
@@ -64,6 +65,10 @@ function applyGestureControl(gs) {
     // 样本间隔（秒），clamp 防异常值
     var sampleDt = Math.min(0.2, Math.max(0.01, (gs.dtMs || 33) / 1000));
 
+    // 按住时长：持续前进/后退最多再加速 2 倍（换手势/松手即清零）
+    var moving = gs.hands === 1 && (gs.gestureType === 'point' || gs.gestureType === 'fist');
+    state.gesture.moveHold = moving ? Math.min(2, (state.gesture.moveHold || 0) + sampleDt) : 0;
+
     if (gs.hands === 1) {
         if (gs.gestureType === 'point') {
             // 竖食指 → 前进
@@ -118,21 +123,24 @@ function rotateCamera(dx, dy) {
     state.gesture.targetPos.copy(target).add(offset);
 }
 
-// 前进：沿视线方向移动（target 同步前进，写入目标位置）
-// dt：样本间隔（秒），速度按"单位/秒"计算，与帧率无关
-function moveForward(dt) {
+// 前进/后退：沿视线方向移动（target 同步移动，写入目标位置）
+// 速度按"到注视点距离"自适应（30~90 单位/秒），持续按住最多再 ×2
+function moveStep(direction, dt) {
+    var distance = state.camera.position.distanceTo(state.controls.target);
+    var speed = adaptiveMoveSpeed(distance, state.gesture.moveHold || 0, CONFIG.moveSpeed / 45);
     state.camera.getWorldDirection(state.tmp.moveDir);
-    state.tmp.moveDir.multiplyScalar(CONFIG.moveSpeed * dt);
+    state.tmp.moveDir.multiplyScalar(direction * speed * dt);
     state.gesture.targetPos.add(state.tmp.moveDir);
     state.gesture.targetLook.add(state.tmp.moveDir);
 }
 
-// 后退：沿视线反方向移动（target 同步后退，写入目标位置）
+function moveForward(dt) {
+    moveStep(1, dt);
+}
+
+// 后退：沿视线反方向移动
 function moveBackward(dt) {
-    state.camera.getWorldDirection(state.tmp.moveDir);
-    state.tmp.moveDir.multiplyScalar(-CONFIG.moveSpeed * dt);
-    state.gesture.targetPos.add(state.tmp.moveDir);
-    state.gesture.targetLook.add(state.tmp.moveDir);
+    moveStep(-1, dt);
 }
 
 // 缩放：改变相机到 target 的距离（写入目标位置）
@@ -152,5 +160,6 @@ function gestureReset() {
     state.gesture.prevType = 'unknown';
     state.gesture.signalsInited = false;
     state.gesture.camInited = false;
+    state.gesture.moveHold = 0;
 }
 export {applyGestureControl, gestureReset};

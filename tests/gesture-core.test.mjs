@@ -11,7 +11,10 @@ import {
     SwipeDetector,
     DialDetector,
     mapModelGesture,
-    CategoryGate
+    CategoryGate,
+    AutoRange,
+    palmFacing,
+    adaptiveMoveSpeed
 } from '../gesture-core.js';
 
 function makeHand({ curled = [], pinch = false, palmX = 0.5 } = {}) {
@@ -186,4 +189,55 @@ test('CategoryGate uses enter/exit hysteresis', () => {
     assert.equal(gate.current, 'unknown');
     gate.reset();
     assert.equal(gate.current, 'unknown');
+});
+function makePalm(index, pinky, wrist = { x: 0.5, y: 0.9, z: 0 }) {
+    const lm = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+    lm[0] = wrist;
+    lm[5] = index;
+    lm[17] = pinky;
+    return lm;
+}
+
+test('AutoRange amplifies narrow motion and damps wide motion', () => {
+    const narrow = new AutoRange({ size: 40, warmup: 10 });
+    let amp = 1;
+    for (let i = 0; i < 40; i++) amp = narrow.update(0.5 + Math.sin(i) * 0.05);
+    assert.ok(amp > 2 && amp <= 2.5, `narrow amp=${amp}`);
+
+    const wide = new AutoRange({ size: 40, warmup: 10 });
+    for (let i = 0; i < 40; i++) amp = wide.update(0.5 + Math.sin(i) * 0.6);
+    assert.ok(amp < 0.6 && amp >= 0.5, `wide amp=${amp}`);
+
+    const warm = new AutoRange({ warmup: 10 });
+    assert.equal(warm.update(0.5), 1);
+});
+
+test('palmFacing distinguishes facing vs edge-on palm', () => {
+    const facing = makePalm({ x: 0.4, y: 0.7, z: 0 }, { x: 0.6, y: 0.7, z: 0 });
+    assert.ok(palmFacing(facing) > 0.99, `facing=${palmFacing(facing)}`);
+    const edge = makePalm({ x: 0.45, y: 0.7, z: 0.05 }, { x: 0.45, y: 0.7, z: -0.05 });
+    assert.ok(palmFacing(edge) < 0.2, `edge=${palmFacing(edge)}`);
+});
+
+test('adaptiveMoveSpeed scales with distance and hold time', () => {
+    assert.equal(adaptiveMoveSpeed(0, 0), 30);
+    assert.equal(adaptiveMoveSpeed(200, 0), 30);
+    assert.ok(Math.abs(adaptiveMoveSpeed(500, 0) - 60) < 1e-6);
+    assert.equal(adaptiveMoveSpeed(5000, 0), 90);
+    assert.equal(adaptiveMoveSpeed(500, 2), 120);
+    assert.equal(adaptiveMoveSpeed(500, 99), 120);
+    assert.equal(adaptiveMoveSpeed(500, 0, 2), 120);
+    assert.equal(adaptiveMoveSpeed(NaN, NaN), 30);
+});
+
+test('SwipeDetector enforces minimum speed', () => {
+    const slow = new SwipeDetector({ windowMs: 600 });
+    let slowDir = 0;
+    for (let i = 0; i <= 16; i++) slowDir = slowDir || slow.update(i * 0.016, 0, i * 33).dir;
+    assert.equal(slowDir, 0);
+
+    const fast = new SwipeDetector({ windowMs: 600 });
+    let fastDir = 0;
+    for (let i = 0; i <= 8; i++) fastDir = fastDir || fast.update(i * 0.03, 0, i * 33).dir;
+    assert.equal(fastDir, 1);
 });

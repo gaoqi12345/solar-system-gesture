@@ -768,19 +768,7 @@ await runScenario('perf', async (page) => {
     check('单帧检测耗时 ≤ 20ms', (state.gesture?.detectMs ?? 99) <= 20, `detectMs=${state.gesture?.detectMs}`);
 });
 
-// ---------- 21. 手势分类器回退（?classifier=legacy） ----------
-section('分类器回退');
-await runScenario(
-    'classifierLegacy',
-    async (page) => {
-        await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
-        const state = await readState(page);
-        check('?classifier=legacy 回退到关键点启发式', state.gesture?.classifier === 'legacy', String(state.gesture?.classifier));
-    },
-    '/?classifier=legacy&debug=1'
-);
-
-// ---------- 22. 自转轴稳定性（倾斜组） ----------
+// ---------- 21. 自转轴稳定性（倾斜组） ----------
 section('自转轴');
 await runScenario('tilt', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });

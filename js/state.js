@@ -44,6 +44,7 @@ const state = {
         prevHands: 0,
         prevPinch: 0,
         prevType: 'unknown',
+        moveHold: 0,
         lastPinchSelect: 0,
         lastThumbsUp: 0,
         lastSwipe: 0,
