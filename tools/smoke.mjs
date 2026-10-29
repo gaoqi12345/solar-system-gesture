@@ -95,10 +95,10 @@ await runScenario(
             { timeout: 30000 }
         );
         const urls = state.textureUrls || [];
-        check('默认 1K 纹理（首屏 0.7MB）', state.textureTier === '1k', String(state.textureTier));
+        check('默认 1K WebP 纹理', state.textureTier === '1k', String(state.textureTier));
         check(
-            '默认纹理全部走 textures/1k/',
-            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/')),
+            '默认纹理全部走 textures/1k/*.webp',
+            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/') && url.endsWith('.webp')),
             `${urls.length}:${urls[0] || '-'}`
         );
         check('纹理无加载失败', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');
@@ -128,10 +128,10 @@ await runScenario(
             { timeout: 30000 }
         );
         const urls = state.textureUrls || [];
-        check('移动端默认 1K 纹理', state.textureTier === '1k', String(state.textureTier));
+        check('移动端默认 512 纹理', state.textureTier === '512', String(state.textureTier));
         check(
-            '移动端纹理全部在 textures/1k/',
-            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/')),
+            '移动端纹理全部在 textures/512/*.webp',
+            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/512/') && url.endsWith('.webp')),
             `${urls.length}:${urls[0] || '-'}`
         );
         check('移动端纹理无 404', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');

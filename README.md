@@ -94,7 +94,7 @@ solar-system-gesture/
 ├── js/                     # Three.js 场景与交互模块（ESM，单向依赖）
 │   ├── data.js             # 行星/卫星/太阳数据、纹理表、URL 配置
 │   ├── state.js            # 单一可变状态容器（场景对象/手势/时间/比例/画质/临时向量）
-│   ├── assets.js           # 纹理加载（LoadingManager + 进度事件 + 1K/2K LOD）与上下文提示
+│   ├── assets.js           # 纹理加载（LoadingManager + 进度事件 + 512/1K WebP LOD）与上下文提示
 │   ├── labels.js           # 行星标签（Canvas 文字、i18n 重绘）
 │   ├── sun.js              # 日晕着色器、太阳、镜头光晕
 │   ├── planets.js          # 行星、土星环、卫星系统（含卫星轨道半径）
@@ -120,14 +120,16 @@ solar-system-gesture/
 ├── tools/                  # 开发与验证工具（零构建友好，Node 脚本）
 │   ├── smoke.mjs           # 浏览器冒烟测试（假摄像头 + 断言）
 │   ├── visual-baseline.mjs # 视觉回归：canvas 截图 + 像素对比
+│   ├── gen-textures.mjs    # 由 2K JPEG 生成 1K/512 WebP 纹理档位
 │   ├── baseline/           # 视觉基线（3 个视角的 PNG）
 │   ├── shots.mjs           # 截图（桌面/移动端/加载中）
 │   ├── preview.mjs         # 重新生成 assets/preview.png
 │   ├── check.mjs           # 全部 JS 语法检查
 │   ├── serve.mjs           # 本地静态服务器
 │   └── lib/harness.mjs     # 服务器/浏览器/状态读取共享库
-├── textures/               # 行星纹理贴图（2K 原始）
-│   ├── 1k/                 # 1K 派生纹理（默认 LOD，约 0.7MB）
+├── textures/               # 行星纹理贴图（2K 原始 JPEG）
+│   ├── 1k/                 # 1K WebP（桌面默认，约 0.57MB）
+│   ├── 512/                # 512 WebP（移动端默认，约 0.17MB）
 │   ├── 2k_sun.jpg
 │   ├── 2k_earth_daymap.jpg
 │   ├── 2k_earth_clouds.jpg
@@ -183,21 +185,21 @@ solar-system-gesture/
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
 | `classifier` | `model` | 手势分类器（当前固定为官方 GestureRecognizer） |
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
-| `tex` | `1k` | `1k` / `2k` 强制纹理档位；默认 1K（首屏更快），`?tex=2k` 获取更高细节 |
+| `tex` | `1k`（移动端 `512`） | `512` / `1k` / `2k` 强制档位；默认桌面 1K WebP、触屏或内存 ≤2GB 用 512 WebP，`?tex=2k` 切到 2K JPEG |
 
 `sens=3.5` 与 `speed=45` 为推荐的舒适默认值（旋转跟手且不飘，移动速度与视距自适应配合）；偏好更灵敏/更快时再通过 URL 覆盖。
 
 ## 加载与性能
 
-首屏只加载渲染必需资源：Three.js（约 700KB）+ 场景模块（约 160KB）+ 1K 纹理（约 0.76MB），合计约 **1.6MB**。MediaPipe 运行时（`vision_bundle` + wasm + 手势模型，合计 17.6MB）在首次点击「启用手势」时才按需下载；已记住开启偏好的用户（或 `?gesture=1`）则自动加载。
+首屏只加载渲染必需资源：Three.js（约 700KB）+ 场景模块（约 160KB）+ 1K WebP 纹理（约 0.57MB），合计约 **1.45MB**。MediaPipe 运行时（`vision_bundle` + wasm + 手势模型，合计 17.6MB）在首次点击「启用手势」时才按需下载；已记住开启偏好的用户（或 `?gesture=1`）则自动加载。
 
 优化点：
-- **纹理默认 1K**：`textures/1k/` 为 2K 的同名派生图（5.7MB → 0.7MB）；行星在屏幕上的尺寸通常只有几十像素，1K 足够，`?tex=2k` 可按需切回。
+- **纹理默认 1K WebP**：`textures/1k/` 由 2K 派生（5.7MB → 0.57MB）；移动端/低内存自动用 `textures/512/`（0.17MB），`?tex=512|1k|2k` 可强制档位。
 - **手势模型按需加载**：首次访问不下载 17.6MB、不请求摄像头、不触发权限弹窗；`?gesture=1` 保留自动启用行为。
 - **`modulepreload`**：`main.js` 与 three.js 入口提前并行获取，减少 ESM 发现瀑布。
 - **`?nogesture=1`**：纯键鼠浏览时完全不加载手势相关资源。
 
-`textures/` 下为 2K 原始贴图；`textures/1k/` 为同名 1K 派生贴图。路径改写集中在 `js/assets.js` 的 `texturePath()`（`?tex=1k|2k` 可强制档位）。
+`textures/` 下为 2K 原始 JPEG；`textures/1k/`、`textures/512/` 为 WebP 派生档位（`npm run textures` 可重新生成）。路径改写集中在 `js/assets.js` 的 `texturePath()`；不支持 WebP 的旧浏览器自动回退 2K JPEG。
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 
@@ -250,13 +252,14 @@ npm test        # 等价于 node --test "tests/*.test.mjs"
 npm install          # 安装唯一开发依赖 playwright（不会下载浏览器）
 npm run smoke        # 快速档：加载/时间控制/自动取景/手势开关/比例档/后台暂停/上下文恢复
 npm run smoke:long   # 追加"后台 60 秒释放摄像头 → 自动重连"（约多 70 秒）
-npm run check        # JS 语法检查（29 个文件）+ i18n 键覆盖检查
+npm run check        # JS 语法检查（30 个文件）+ i18n 键覆盖检查
 npm run check:i18n   # 仅检查 zh/en 字典是否齐全且与代码/HTML 中的键一致
 npm run serve        # 本地静态服务器（默认 8000 端口）
 npm run shots        # 截图到 tools/output/
 npm run preview      # 重新生成 assets/preview.png（README 头图）
 npm run visual        # 生成/更新视觉基线 tools/baseline/*.png（全景/地球/土星）
 npm run visual:check  # 与基线做像素对比（变化像素 ≤1%，平均通道差 ≤1）
+npm run textures      # 由 textures/2k_*.jpg 重新生成 1K/512 WebP 档位
 ```
 
 - 视觉基线的确定性来源：`?seed=7&scale=stylized&noadapt=1`、暂停后冻结 `requestAnimationFrame`、固定行星/卫星角度与相机、`pixelRatio=1`；镜头光晕因跨帧平滑而隐藏。基线变更需人工确认后再 `npm run visual` 覆盖。

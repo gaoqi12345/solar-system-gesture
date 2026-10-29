@@ -10,7 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = [
     'main.js', 'gesture.js', 'gesture-core.js', 'ui.js', 'i18n.js',
     'tools/smoke.mjs', 'tools/shots.mjs', 'tools/preview.mjs', 'tools/serve.mjs', 'tools/check.mjs', 'tools/lib/harness.mjs',
-    'tools/visual-baseline.mjs'
+    'tools/visual-baseline.mjs', 'tools/gen-textures.mjs'
 ];
 // 自动覆盖 js/ 下的拆分模块（存在时）
 try {

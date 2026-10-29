@@ -17,7 +17,8 @@
     "shots": "node tools/shots.mjs",
     "preview": "node tools/preview.mjs",
     "visual": "node tools/visual-baseline.mjs",
-    "visual:check": "node tools/visual-baseline.mjs --check"
+    "visual:check": "node tools/visual-baseline.mjs --check",
+    "textures": "node tools/gen-textures.mjs"
   },
   "devDependencies": {
     "playwright": "^1.48.0"

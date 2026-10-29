@@ -186,6 +186,9 @@ function createPlanets() {
             var cloudsMaterial = new THREE.MeshBasicMaterial({
                 transparent: true,
                 opacity: 0.3,
+                // 云层贴图是黑底白云：加法混合让黑色完全透明，只叠加云层亮度
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
                 side: THREE.DoubleSide,
             });
             cloudsMesh = new THREE.Mesh(cloudsGeometry, cloudsMaterial);
