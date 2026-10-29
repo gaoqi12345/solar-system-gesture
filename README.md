@@ -19,7 +19,7 @@
   - 🖐️🖐️ 双手：缩放 + **旋转手对调速**（顺时针加速 / 逆时针减速，含倒放档）
   - 👌 拇指-食指捏合：对相机前方最近的行星（或太阳）自动取景并显示信息
   - 👍 竖拇指：重置视图（回到太阳）
-- **手势隐私开关**：控制条上的「启用手势 / 关闭手势」按钮；关闭后立即停止摄像头轨道（熄灭指示灯），选择会写入 localStorage 记住（`?nogesture=1` 可一次性禁用且不记忆）
+- **手势隐私开关**：控制条上的「启用手势 / 关闭手势」按钮；关闭后立即停止摄像头轨道（熄灭指示灯），选择会写入 localStorage 记住（`?nogesture=1` 可一次性禁用且不记忆）。首次访问默认不启用手势，点击后才下载模型并请求摄像头（避免首屏下载 17.6MB 与权限弹窗）
 - **键鼠控制**：
   - 左键拖拽：旋转
   - 滚轮：前进/后退
@@ -127,7 +127,7 @@ solar-system-gesture/
 │   ├── serve.mjs           # 本地静态服务器
 │   └── lib/harness.mjs     # 服务器/浏览器/状态读取共享库
 ├── textures/               # 行星纹理贴图（2K 原始）
-│   ├── 1k/                 # 1K 派生纹理（移动端 LOD，约 0.7MB）
+│   ├── 1k/                 # 1K 派生纹理（默认 LOD，约 0.7MB）
 │   ├── 2k_sun.jpg
 │   ├── 2k_earth_daymap.jpg
 │   ├── 2k_earth_clouds.jpg
@@ -143,7 +143,7 @@ solar-system-gesture/
 | 技术 | 用途 |
 |------|------|
 | [Three.js](https://threejs.org/) r165 | WebGL 3D 渲染引擎（ESM + import map，`decay:0` 点光源以匹配统一照明） |
-| [MediaPipe](https://ai.google.dev/edge/mediapipe) | 实时手势识别 |
+| [MediaPipe](https://ai.google.dev/edge/mediapipe) | 实时手势识别（首次启用手势时按需加载） |
 | GLSL Shaders | 日晕、大气层、土星环等视觉效果 |
 
 ## 手势控制说明
@@ -177,18 +177,27 @@ solar-system-gesture/
 | `res` | 1280x720 | 摄像头分辨率（如 `640x480`） |
 | `cpu` | - | `1` 强制 CPU 推理（默认 GPU，失败自动回退 CPU） |
 | `nogesture` | - | `1` 完全禁用手势（不请求摄像头，纯键鼠浏览） |
+| `gesture` | - | `1` 跳过"点击启用"，页面加载后自动加载模型并开启手势（已记住开启偏好的用户无需该参数） |
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
 | `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
 | `classifier` | `model` | 手势分类器（当前固定为官方 GestureRecognizer） |
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
-| `tex` | 自动 | `1k` / `2k` 强制纹理档位；默认移动端（`pointer: coarse`）或内存 ≤2GB 用 1K |
+| `tex` | `1k` | `1k` / `2k` 强制纹理档位；默认 1K（首屏更快），`?tex=2k` 获取更高细节 |
 
 `sens=3.5` 与 `speed=45` 为推荐的舒适默认值（旋转跟手且不飘，移动速度与视距自适应配合）；偏好更灵敏/更快时再通过 URL 覆盖。
 
-## 纹理 LOD
+## 加载与性能
 
-`textures/` 下为 2K 原始贴图（合计约 5.7MB）；`textures/1k/` 为同名 1K 派生贴图（合计约 0.7MB，1/8 流量）。加载器按设备自动选择：`pointer: coarse`（触屏/移动端）或 `navigator.deviceMemory <= 2` 时请求 `textures/1k/`，其余请求 2K；`?tex=1k|2k` 可强制指定。路径改写集中在 `js/assets.js` 的 `texturePath()`。
+首屏只加载渲染必需资源：Three.js（约 700KB）+ 场景模块（约 160KB）+ 1K 纹理（约 0.76MB），合计约 **1.6MB**。MediaPipe 运行时（`vision_bundle` + wasm + 手势模型，合计 17.6MB）在首次点击「启用手势」时才按需下载；已记住开启偏好的用户（或 `?gesture=1`）则自动加载。
+
+优化点：
+- **纹理默认 1K**：`textures/1k/` 为 2K 的同名派生图（5.7MB → 0.7MB）；行星在屏幕上的尺寸通常只有几十像素，1K 足够，`?tex=2k` 可按需切回。
+- **手势模型按需加载**：首次访问不下载 17.6MB、不请求摄像头、不触发权限弹窗；`?gesture=1` 保留自动启用行为。
+- **`modulepreload`**：`main.js` 与 three.js 入口提前并行获取，减少 ESM 发现瀑布。
+- **`?nogesture=1`**：纯键鼠浏览时完全不加载手势相关资源。
+
+`textures/` 下为 2K 原始贴图；`textures/1k/` 为同名 1K 派生贴图。路径改写集中在 `js/assets.js` 的 `texturePath()`（`?tex=1k|2k` 可强制档位）。
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。
 

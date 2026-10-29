@@ -43,7 +43,7 @@ async function measureAngleRate(page, ms) {
     return (after.earthAngle - before.earthAngle) / (ms / 1000);
 }
 
-async function runScenario(name, fn, url = '/?debug=1', pageOptions = {}) {
+async function runScenario(name, fn, url = '/?debug=1&gesture=1', pageOptions = {}) {
     const { context, page, logs, close } = await openPage(browser, pageOptions);
     try {
         await page.goto(server.url + url, { waitUntil: 'load', timeout: 30000 });
@@ -87,7 +87,7 @@ await runScenario('load', async (page) => {
 section('纹理 LOD');
 const textureFailed = (logs) => logs.failed.filter((line) => line.includes('/textures/'));
 await runScenario(
-    'textureDesktop',
+    'textureDefault',
     async (page, logs) => {
         const state = await waitFor(
             page,
@@ -95,18 +95,18 @@ await runScenario(
             { timeout: 30000 }
         );
         const urls = state.textureUrls || [];
-        check('桌面默认 2K 纹理', state.textureTier === '2k', String(state.textureTier));
+        check('默认 1K 纹理（首屏 0.7MB）', state.textureTier === '1k', String(state.textureTier));
         check(
-            '桌面纹理全部走 textures/2k_',
-            urls.length >= 11 && urls.every((url) => url.includes('/textures/2k_')),
+            '默认纹理全部走 textures/1k/',
+            urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/')),
             `${urls.length}:${urls[0] || '-'}`
         );
-        check('桌面纹理无加载失败', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');
+        check('纹理无加载失败', textureFailed(logs).length === 0, textureFailed(logs)[0] || '');
     },
     '/?nogesture=1&debug=1'
 );
 await runScenario(
-    'textureForce1k',
+    'textureForce2k',
     async (page) => {
         const state = await waitFor(
             page,
@@ -114,10 +114,10 @@ await runScenario(
             { timeout: 30000 }
         );
         const urls = state.textureUrls || [];
-        check('?tex=1k 强制 1K 纹理', state.textureTier === '1k' && urls.length >= 11, `${state.textureTier}:${urls.length}`);
-        check('?tex=1k 请求全部在 textures/1k/', urls.every((url) => url.startsWith('/textures/1k/')), urls[0] || '-');
+        check('?tex=2k 强制 2K 纹理', state.textureTier === '2k' && urls.length >= 11, `${state.textureTier}:${urls.length}`);
+        check('?tex=2k 请求全部在 textures/2k_', urls.every((url) => url.includes('/textures/2k_')), urls[0] || '-');
     },
-    '/?nogesture=1&debug=1&tex=1k'
+    '/?nogesture=1&debug=1&tex=2k'
 );
 await runScenario(
     'textureMobile',
@@ -128,7 +128,7 @@ await runScenario(
             { timeout: 30000 }
         );
         const urls = state.textureUrls || [];
-        check('移动端自动选择 1K 纹理', state.textureTier === '1k', String(state.textureTier));
+        check('移动端默认 1K 纹理', state.textureTier === '1k', String(state.textureTier));
         check(
             '移动端纹理全部在 textures/1k/',
             urls.length >= 11 && urls.every((url) => url.startsWith('/textures/1k/')),
@@ -138,6 +138,49 @@ await runScenario(
     },
     '/?nogesture=1&debug=1',
     { viewport: { width: 932, height: 430 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }
+);
+
+// ---------- 1c. 首屏预算 / 手势按需加载 ----------
+section('首屏加载');
+await runScenario(
+    'firstLoad',
+    async (page, logs) => {
+        const state = await waitFor(page, (s) => s.events.some((e) => e.type === 'ssg-load-done'), {
+            timeout: 30000,
+        });
+        const perf = await page.evaluate(() => {
+            const entries = performance.getEntriesByType('resource');
+            const names = entries.map((entry) => entry.name);
+            return {
+                bytes: entries.reduce((sum, entry) => sum + (entry.transferSize || 0), 0),
+                model: names.some((name) => name.includes('gesture_recognizer.task')),
+                wasm: names.some((name) => name.includes('.wasm')),
+                visionBundle: names.some((name) => name.includes('vision_bundle')),
+            };
+        });
+        check('首次访问不自动启用手势', state.gesture?.enabled === false && state.videoStreaming === false);
+        check('首次访问不下载模型/wasm/视觉运行时', !perf.model && !perf.wasm && !perf.visionBundle,
+            `model=${perf.model} wasm=${perf.wasm} bundle=${perf.visionBundle}`);
+        check('首屏传输 ≤ 2MB', perf.bytes <= 2 * 1024 * 1024, `${(perf.bytes / 1024 / 1024).toFixed(2)}MB`);
+        check('首屏无请求失败', logs.failed.length === 0, logs.failed[0] || '');
+    },
+    '/?debug=1'
+);
+await runScenario(
+    'lazyEnable',
+    async (page) => {
+        await waitFor(page, (s) => s.events.some((e) => e.type === 'ssg-load-done'), { timeout: 30000 });
+        const before = await readState(page);
+        check('启用前未请求摄像头', before.videoStreaming === false);
+        check('启用前模型未就绪', before.gesture?.ready === false);
+        await page.click('#gesture-toggle');
+        const after = await waitFor(page, (s) => s.gesture?.ready === true && s.ssgGesture?.enabled === true, {
+            timeout: 30000,
+        });
+        check('点击后按需加载模型并开启', after?.gesture?.ready === true && after?.ssgGesture?.enabled === true);
+        check('按需加载后写入偏好', after?.localStorage?.gesture === 'on', String(after?.localStorage?.gesture));
+    },
+    '/?debug=1'
 );
 
 // ---------- 2. 时间控制 ----------
@@ -328,7 +371,7 @@ await runScenario('hudMapping', async (page) => {
     const hideCheck = await (async () => {
         const other = await browser.newContext({ permissions: ['camera'], viewport: { width: 1280, height: 720 } });
         const otherPage = await other.newPage();
-        await otherPage.goto(`${server.url}/`, { waitUntil: 'load', timeout: 30000 });
+        await otherPage.goto(`${server.url}/?gesture=1`, { waitUntil: 'load', timeout: 30000 });
         await otherPage.waitForTimeout(9000);
         const visible = await otherPage.evaluate(() => {
             const element = document.getElementById('gesture-status');
@@ -796,7 +839,7 @@ await runScenario('i18n', async (page) => {
         `${zh.lang} | ${zh.infoTitle} | ${zh.labelText} | ${zh.planetInfo}`);
     check('语言按钮显示可切换语言', (zh.langButton || '').trim().length > 0, String(zh.langButton));
     check('语言切换事件派发', zh.events.some((e) => e.type === 'ssg-lang-state'));
-}, '/?lang=en&debug=1');
+}, '/?lang=en&debug=1&gesture=1');
 
 // ---------- 19. 确定性 seed（视觉回归基础） ----------
 section('确定性 seed');

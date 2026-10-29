@@ -1,11 +1,12 @@
 // 手势识别模块：MediaPipe GestureRecognizer（关键点 + 官方手势类别/分数），手势状态由纯逻辑模块处理。
-import { GestureRecognizer, FilesetResolver } from './vendor/mediapipe/package/vision_bundle.mjs';
+// MediaPipe 运行时（vision_bundle + wasm + 模型，约 17.6MB）仅在用户启用手势时动态加载。
 import * as Core from './gesture-core.js';
 
 const WASM_URL = './vendor/mediapipe/package/wasm';
 const GESTURE_MODEL_URL = './vendor/mediapipe/gesture_recognizer.task';
 const params = new URLSearchParams(location.search);
 const enabledByUrl = params.get('nogesture') !== '1';
+const forceByUrl = params.get('gesture') === '1';
 const forceCpu = params.get('cpu') === '1';
 const debugMode = params.get('debug') === '1';
 const intervalMs = positiveNumber(params.get('interval'), 33);
@@ -543,7 +544,18 @@ function detectFrame() {
 }
 
 // 官方手势识别（关键点 + 类别 + 分数）
-async function createGestureRecognizer(vision) {
+let visionApiPromise = null;
+function loadVisionApi() {
+    if (!visionApiPromise) {
+        visionApiPromise = import('./vendor/mediapipe/package/vision_bundle.mjs').catch((error) => {
+            visionApiPromise = null;
+            throw error;
+        });
+    }
+    return visionApiPromise;
+}
+
+async function createGestureRecognizer(vision, GestureRecognizer) {
     const options = (delegate) => ({
         baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
         runningMode: 'VIDEO',
@@ -566,15 +578,15 @@ async function createGestureRecognizer(vision) {
 function loadModel() {
     if (gestureRecognizer) return Promise.resolve();
     if (!modelPromise) {
-        modelPromise = FilesetResolver.forVisionTasks(WASM_URL)
-            .then(async (vision) => {
-                gestureRecognizer = await createGestureRecognizer(vision);
-                window.gestureState.ready = true;
-            })
-            .catch((error) => {
-                modelPromise = null;
-                throw error;
-            });
+        modelPromise = (async () => {
+            const { FilesetResolver, GestureRecognizer } = await loadVisionApi();
+            const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+            gestureRecognizer = await createGestureRecognizer(vision, GestureRecognizer);
+            window.gestureState.ready = true;
+        })().catch((error) => {
+            modelPromise = null;
+            throw error;
+        });
     }
     return modelPromise;
 }
@@ -750,8 +762,16 @@ function initGesture() {
         dispatchGestureState('url');
         return;
     }
-    if (storedPreference() === 'off') {
+    const preference = storedPreference();
+    if (preference === 'off') {
         setStatus('gesture.off');
+        dispatchGestureState('init');
+        return;
+    }
+    // 首次访问不自动下载 17.6MB 模型、也不请求摄像头：由用户点击"启用手势"按需加载。
+    // 已记住开启偏好的用户（或 ?gesture=1）保持自动启用。
+    if (preference !== 'on' && !forceByUrl) {
+        setStatus('gesture.tapToStart');
         dispatchGestureState('init');
         return;
     }

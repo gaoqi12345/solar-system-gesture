@@ -1,15 +1,13 @@
 import * as THREE from 'three';
 import {state} from './state.js';
 // ========== 纹理 LOD ==========
-// 移动端/低内存设备默认用 1K 纹理（textures/1k/，约为 2K 的 1/8 体积）；
-// ?tex=1k|2k 可强制指定（便于测试与调试）。
+// 默认 1K（textures/1k/，全量约 0.7MB；2K 为 5.7MB）——首屏更快，行星在屏幕上的尺寸
+// 通常只有几十像素，1K 足够；需要特写细节时用 ?tex=2k。
 const texParams = new URLSearchParams(location.search);
 function pickTextureTier() {
     const override = texParams.get('tex');
     if (override === '1k' || override === '2k') return override;
-    const coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
-    const memory = navigator.deviceMemory || 8;
-    return coarse || memory <= 2 ? '1k' : '2k';
+    return '1k';
 }
 const TEXTURE_TIER = pickTextureTier();
 // textures/2k_sun.jpg -> textures/1k/sun.jpg

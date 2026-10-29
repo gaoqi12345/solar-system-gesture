@@ -4,7 +4,7 @@
     "width": 1280,
     "height": 720
   },
-  "url": "/?seed=7&nogesture=1&debug=1&lang=zh&scale=stylized&noadapt=1",
+  "url": "/?seed=7&nogesture=1&debug=1&lang=zh&scale=stylized&noadapt=1&tex=1k",
   "views": [
     "overview",
     "earth",

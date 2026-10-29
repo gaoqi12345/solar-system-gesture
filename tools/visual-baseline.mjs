@@ -16,7 +16,7 @@ import { startServer, launchBrowser, openPage, readState, ROOT } from './lib/har
 
 const BASELINE_DIR = path.join(ROOT, 'tools', 'baseline');
 const VIEWPORT = { width: 1280, height: 720 };
-const PAGE_URL = '/?seed=7&nogesture=1&debug=1&lang=zh&scale=stylized&noadapt=1';
+const PAGE_URL = '/?seed=7&nogesture=1&debug=1&lang=zh&scale=stylized&noadapt=1&tex=1k';
 
 const args = process.argv.slice(2);
 const CHECK = args.includes('--check');
