@@ -119,10 +119,7 @@ solar-system-gesture/
 ├── tests/
 │   └── gesture-core.test.mjs   # 手势逻辑单元测试（node --test）
 ├── tools/                  # 开发与验证工具（零构建友好，Node 脚本）
-│   ├── smoke.mjs           # 浏览器冒烟测试（假摄像头 + 断言）
-│   ├── visual-baseline.mjs # 视觉回归：canvas 截图 + 像素对比
 │   ├── gen-textures.mjs    # 由 2K JPEG 生成 1K/512 WebP 纹理档位
-│   ├── baseline/           # 视觉基线（3 个视角的 PNG）
 │   ├── shots.mjs           # 截图（桌面/移动端/加载中）
 │   ├── preview.mjs         # 重新生成 assets/preview.png
 │   ├── check.mjs           # 全部 JS 语法检查
@@ -249,7 +246,7 @@ SSG.gesture.isEnabled();
 
 ## 开发与验证
 
-项目保持零构建：直接推送即可部署。仓库内置两套本地自动化验证：
+项目保持零构建：直接推送即可部署。仓库内置单元测试与基础检查；浏览器端冒烟/视觉回归工具为本地开发辅助，不随仓库分发（已在 `.gitignore` 忽略）。
 
 ### 单元测试（无需浏览器）
 
@@ -259,29 +256,21 @@ SSG.gesture.isEnabled();
 npm test        # 等价于 node --test "tests/*.test.mjs"
 ```
 
-### 浏览器冒烟测试（可选，需本机 Chrome）
+### 开发命令
 
 ```bash
-npm install          # 安装唯一开发依赖 playwright（不会下载浏览器）
-npm run smoke        # 快速档：加载/时间控制/自动取景/手势开关/比例档/后台暂停/上下文恢复
-npm run smoke:long   # 追加"后台 60 秒释放摄像头 → 自动重连"（约多 70 秒）
-npm run check        # JS 语法检查（30 个文件）+ i18n 键覆盖检查
+npm install          # 安装唯一开发依赖 playwright（截图/预览工具需要）
+npm run check        # JS 语法检查（28 个文件）+ i18n 键覆盖检查
 npm run check:i18n   # 仅检查 zh/en 字典是否齐全且与代码/HTML 中的键一致
 npm run serve        # 本地静态服务器（默认 8000 端口）
 npm run shots        # 截图到 tools/output/
 npm run preview      # 重新生成 assets/preview.png（README 头图）
-npm run visual        # 生成/更新视觉基线 tools/baseline/*.png（全景/地球/土星）
-npm run visual:check  # 与基线做像素对比（变化像素 ≤1%，平均通道差 ≤1）
-npm run textures      # 由 textures/2k_*.jpg 重新生成 1K/512 WebP 档位
+npm run textures     # 由 textures/2k_*.jpg 重新生成 1K/512 WebP 档位
 ```
 
-- 视觉基线的确定性来源：`?seed=7&scale=stylized&noadapt=1`、暂停后冻结 `requestAnimationFrame`、固定行星/卫星角度与相机、`pixelRatio=1`；镜头光晕因跨帧平滑而隐藏。基线变更需人工确认后再 `npm run visual` 覆盖。
-
 - 默认使用系统 Chrome；`SSG_CHANNEL=chromium` 可改用已安装的 Chromium；
-- 冒烟脚本自带静态服务器与**假摄像头**（`--use-fake-device-for-media-stream`），不会调用真实摄像头，也不需要 GPU；
-- 覆盖的关键行为都与实现契约绑定：暂停后公转速率 0、2× 精确翻倍、`focusByName` 收敛到"半径×5"、手势开关释放摄像头轨道、比例档尺寸/距离、卫星数量/轨道保序/周期、模拟日期推进速率、新手势（竖拇指/滑动/双手旋转）、点击卫星命中、后台 60 秒释放与自动重连等；
-- 移动端触屏另有专门断言：`touch-action` 禁用、`pointer: coarse` 下按钮热区 ≥40px、真实触摸拖拽可旋转相机、触摸关闭信息面板；
-- 国际化断言：`?lang=en` 下标题/按钮/面板/行星标签/手势状态全英文、无字典键泄漏，切回中文后面板与标签同步。
+- 本地若保留 `tools/smoke.mjs` / `tools/visual-baseline.mjs` / `tools/baseline/`（不纳入版本控制），可直接运行 `node tools/smoke.mjs [--long]`、`node tools/visual-baseline.mjs [--check]` 做浏览器回归；
+- 上述工具覆盖：时间/聚焦/比例档/手势开关/后台摄像头释放/上下文恢复/移动端触屏/i18n，以及 3 个固定视角的像素基线；
 
 
 ## 行星数据

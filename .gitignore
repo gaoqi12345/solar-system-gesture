@@ -32,6 +32,11 @@ tools/output/
 /blob-report/
 /playwright/.cache/
 
+# Local-only E2E tooling (kept on developer machines, not in repo)
+/tools/smoke.mjs
+/tools/visual-baseline.mjs
+/tools/baseline/
+
 # Local scratch files (never commit)
 /s1.txt
 /sl.txt
