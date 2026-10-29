@@ -66,7 +66,12 @@ const browser = await launchBrowser();
 section('加载与 UI');
 await runScenario('load', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
-    const state = await waitFor(page, (s) => s.events.some((e) => e.type === 'ssg-load-done'), { timeout: 20000 });
+    // ui.js 会在 load-done 后短暂显示“完成”约 650ms 再隐藏，这里等它真正隐藏
+    const state = await waitFor(
+        page,
+        (s) => s.events.some((e) => e.type === 'ssg-load-done') && s.loading.visible === false,
+        { timeout: 25000 }
+    );
     check('模型就绪', state.gesture?.ready === true);
     check('默认使用官方手势模型', state.gesture?.classifier === 'model', String(state.gesture?.classifier));
     check('加载完成事件', state.events.some((e) => e.type === 'ssg-load-done'));
