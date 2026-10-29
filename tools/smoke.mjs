@@ -68,6 +68,7 @@ await runScenario('load', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
     const state = await waitFor(page, (s) => s.events.some((e) => e.type === 'ssg-load-done'), { timeout: 20000 });
     check('模型就绪', state.gesture?.ready === true);
+    check('默认使用官方手势模型', state.gesture?.classifier === 'model', String(state.gesture?.classifier));
     check('加载完成事件', state.events.some((e) => e.type === 'ssg-load-done'));
     check('进度事件 ≥ 1', state.events.filter((e) => e.type === 'ssg-load-progress').length >= 1);
     check('加载层已隐藏', state.loading.visible === false);
@@ -622,7 +623,13 @@ section('移动端触屏');
     const context = await browser.newContext({ permissions: ['camera'], viewport: { width: 390, height: 844 }, hasTouch: true });
     const page = await context.newPage();
     const logs = { consoleErrors: [], pageErrors: [] };
-    page.on('console', (message) => { if (message.type() === 'error') logs.consoleErrors.push(message.text()); });
+    page.on('console', (message) => {
+        if (message.type() !== 'error') return;
+        const text = message.text();
+        // MediaPipe / TFLite 的无害日志（不同版本以 error 级别输出）
+        if (/Created TensorFlow Lite XNNPACK delegate|TFLite.*delegate/i.test(text)) return;
+        logs.consoleErrors.push(text);
+    });
     page.on('pageerror', (error) => logs.pageErrors.push(String(error)));
     try {
         await page.goto(`${server.url}/?debug=1`, { waitUntil: 'load', timeout: 30000 });
@@ -761,7 +768,19 @@ await runScenario('perf', async (page) => {
     check('单帧检测耗时 ≤ 20ms', (state.gesture?.detectMs ?? 99) <= 20, `detectMs=${state.gesture?.detectMs}`);
 });
 
-// ---------- 21. 自转轴稳定性（倾斜组） ----------
+// ---------- 21. 手势分类器回退（?classifier=legacy） ----------
+section('分类器回退');
+await runScenario(
+    'classifierLegacy',
+    async (page) => {
+        await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });
+        const state = await readState(page);
+        check('?classifier=legacy 回退到关键点启发式', state.gesture?.classifier === 'legacy', String(state.gesture?.classifier));
+    },
+    '/?classifier=legacy&debug=1'
+);
+
+// ---------- 22. 自转轴稳定性（倾斜组） ----------
 section('自转轴');
 await runScenario('tilt', async (page) => {
     await waitFor(page, (s) => s.gesture && s.gesture.ready, { timeout: 30000 });

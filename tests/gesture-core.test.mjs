@@ -9,7 +9,9 @@ import {
     TypeStabilizer,
     PinchTracker,
     SwipeDetector,
-    DialDetector
+    DialDetector,
+    mapModelGesture,
+    CategoryGate
 } from '../gesture-core.js';
 
 function makeHand({ curled = [], pinch = false, palmX = 0.5 } = {}) {
@@ -158,4 +160,30 @@ test('PairMatcher keeps identity when detection order flips', () => {
     assert.deepEqual(matcher.match(first), { left: 0, right: 1 });
     const flipped = [makeHand({ palmX: 0.79 }), makeHand({ palmX: 0.21 })];
     assert.deepEqual(matcher.match(flipped), { left: 1, right: 0 });
+});
+
+test('mapModelGesture maps official MediaPipe categories', () => {
+    assert.equal(mapModelGesture('Closed_Fist'), 'fist');
+    assert.equal(mapModelGesture('Open_Palm'), 'open');
+    assert.equal(mapModelGesture('Pointing_Up'), 'point');
+    assert.equal(mapModelGesture('Victory'), 'two');
+    assert.equal(mapModelGesture('Thumb_Up'), 'thumbsUp');
+    assert.equal(mapModelGesture('None'), 'unknown');
+    assert.equal(mapModelGesture('Thumb_Down'), 'unknown');
+    assert.equal(mapModelGesture('ILoveYou'), 'unknown');
+    assert.equal(mapModelGesture('Unknown_Thing'), 'unknown');
+    assert.equal(mapModelGesture(undefined), 'unknown');
+});
+
+test('CategoryGate uses enter/exit hysteresis', () => {
+    const gate = new CategoryGate({ enter: 0.6, exit: 0.45 });
+    assert.equal(gate.update('fist', 0.7), 'fist');
+    assert.equal(gate.update('fist', 0.5), 'fist');
+    assert.equal(gate.update('fist', 0.4), 'unknown');
+    assert.equal(gate.update('open', 0.55), 'unknown');
+    assert.equal(gate.update('open', 0.62), 'open');
+    gate.update('unknown', 0.99);
+    assert.equal(gate.current, 'unknown');
+    gate.reset();
+    assert.equal(gate.current, 'unknown');
 });

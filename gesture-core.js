@@ -325,3 +325,52 @@ export class DialDetector {
         this.lastStep = null;
     }
 }
+
+// ========== 官方手势模型（MediaPipe GestureRecognizer）适配 ==========
+// 模型类别见 MediaPipe 文档：None / Closed_Fist / Open_Palm / Pointing_Up / Thumb_Down / Thumb_Up / Victory / ILoveYou
+const MODEL_GESTURE_MAP = {
+    Closed_Fist: 'fist',
+    Open_Palm: 'open',
+    Pointing_Up: 'point',
+    Victory: 'two',
+    Thumb_Up: 'thumbsUp',
+    Thumb_Down: 'unknown',
+    ILoveYou: 'unknown',
+    None: 'unknown',
+};
+
+export function mapModelGesture(categoryName) {
+    return MODEL_GESTURE_MAP[categoryName] || 'unknown';
+}
+
+// 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter
+export class CategoryGate {
+    constructor({ enter = 0.6, exit = 0.45 } = {}) {
+        this.enter = enter;
+        this.exit = exit;
+        this.current = 'unknown';
+        this.score = 0;
+    }
+
+    update(type, score) {
+        const value = Number.isFinite(score) ? score : 0;
+        if (type === 'unknown') {
+            // 模型明确"无手势"时直接清空，避免 None 高分把旧手势卡住
+            this.current = 'unknown';
+            this.score = value;
+            return this.current;
+        }
+        if (type === this.current) {
+            if (value < this.exit) this.current = 'unknown';
+        } else if (value >= this.enter) {
+            this.current = type;
+        }
+        this.score = value;
+        return this.current;
+    }
+
+    reset() {
+        this.current = 'unknown';
+        this.score = 0;
+    }
+}

@@ -127,7 +127,7 @@ solar-system-gesture/
 │   └── ...
 └── vendor/                 # 第三方库
     ├── three/              # Three.js r165（ESM + import map；addons/ 下为 OrbitControls/FlyControls）
-    └── mediapipe/          # MediaPipe 手势识别
+    └── mediapipe/          # MediaPipe：wasm + hand_landmarker.task（7.6MB）+ gesture_recognizer.task（8MB）
 ```
 
 ## 技术栈
@@ -151,7 +151,7 @@ solar-system-gesture/
 | 👍 竖拇指 | 重置视图 | 注视点回到太阳并关闭信息面板 |
 | ↔️ 滑动 | 切换行星 | 指出/握拳时左右快速滑动：左滑下一个、右滑上一个（1.5 秒内不重复触发） |
 
-识别流程：MediaPipe 21 关键点 → 逐指滞回弯曲判定（双阈值防抖）→ One Euro 滤波（自适应降噪）→ 按手势时间稳定（80~200ms 门槛）→ 写入 `window.gestureState` 供 `main.js` 消费；滑动与双手旋转由独立的轨迹检测器（320ms 滑动窗口 / 0.6rad 步进 + 冷却）识别，均以屏幕空间方向为准；每个检测样本只应用一次（`seq`），位移按样本间隔计算，与渲染帧率无关。
+识别流程：MediaPipe **GestureRecognizer**（官方手势分类，输出 21 关键点 + 类别 + 分数）→ 类别分数滞回门控（进入 0.6 / 退出 0.45）→ 按手势时间稳定（80~200ms 门槛）→ 写入 `window.gestureState` 供 `main.js` 消费；捏合 / 滑动 / 双手旋转仍由几何检测器（`PinchTracker` / `SwipeDetector` / `DialDetector`）计算，与官方类别互补；每个检测样本只应用一次（`seq`），位移按样本间隔计算，与渲染帧率无关。`?classifier=legacy` 可回退到纯关键点启发式（模型加载失败时也会自动回退）。
 
 ## 参数调优（URL 参数）
 
@@ -172,6 +172,7 @@ solar-system-gesture/
 | `debug` | - | `1` 状态栏显示调试信息，并在控制台暴露 `window.__ssgDebug` |
 | `noadapt` | - | `1` 关闭低帧率自适应降分辨率 |
 | `lang` | 跟随浏览器 | `zh` / `en` 指定界面语言（选择会写入 localStorage） |
+| `classifier` | `model` | `legacy` 回退到纯关键点启发式（官方模型不可用时自动回退） |
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
 
 手势开关状态会写入 `localStorage['ssg-gesture']`（`?nogesture=1` 时除外，不会被记忆）。

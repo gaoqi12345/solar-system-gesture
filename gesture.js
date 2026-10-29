@@ -1,13 +1,16 @@
-// 手势识别模块：MediaPipe 只负责取样，手势状态由纯逻辑模块处理。
-import { HandLandmarker, FilesetResolver } from './vendor/mediapipe/package/vision_bundle.mjs';
+// 手势识别模块：MediaPipe 负责取样/官方手势分类，手势状态由纯逻辑模块处理。
+import { GestureRecognizer, HandLandmarker, FilesetResolver } from './vendor/mediapipe/package/vision_bundle.mjs';
 import * as Core from './gesture-core.js';
 
 const WASM_URL = './vendor/mediapipe/package/wasm';
 const MODEL_URL = './vendor/mediapipe/hand_landmarker.task';
+const GESTURE_MODEL_URL = './vendor/mediapipe/gesture_recognizer.task';
 const params = new URLSearchParams(location.search);
 const enabledByUrl = params.get('nogesture') !== '1';
 const forceCpu = params.get('cpu') === '1';
 const debugMode = params.get('debug') === '1';
+// 默认使用官方 GestureRecognizer（类别 + 分数）；?classifier=legacy 强制旧的关键点启发式
+const classifierMode = params.get('classifier') === 'legacy' ? 'legacy' : 'model';
 const intervalMs = positiveNumber(params.get('interval'), 33);
 const minCutOff = positiveNumber(params.get('mincutoff'), 1.0);
 const beta = nonNegativeNumber(params.get('beta'), 0.01);
@@ -63,6 +66,8 @@ window.gestureState = {
     confidence: 0,
     detectMs: 0,
     detectFps: 0,
+    classifier: classifierMode,
+    modelCategory: null,
     debug: null
 };
 
@@ -71,6 +76,8 @@ let canvas = null;
 let ctx = null;
 let statusEl = null;
 let handLandmarker = null;
+let gestureRecognizer = null;
+let classifier = classifierMode; // 'model' | 'legacy'（回退时更新）
 let modelPromise = null;
 let running = false;
 let frameCallbackHandle = null;
@@ -102,6 +109,7 @@ const typeStabilizer = new Core.TypeStabilizer(holds);
 const pairMatcher = new Core.PairMatcher();
 const swipeDetector = new Core.SwipeDetector();
 const dialDetector = new Core.DialDetector();
+const categoryGate = new Core.CategoryGate({ enter: 0.6, exit: 0.45 });
 
 function setStatus(key, vars) {
     lastStatusKey = key;
@@ -155,7 +163,7 @@ function ensureElements() {
 
 function resetDisabledState() {
     const st = window.gestureState;
-    st.ready = Boolean(handLandmarker);
+    st.ready = Boolean(gestureRecognizer || handLandmarker);
     st.enabled = false;
     st.hands = 0;
     st.isFist = false;
@@ -226,6 +234,7 @@ function resetTracking() {
     pairMatcher.reset();
     swipeDetector.reset();
     dialDetector.reset();
+    categoryGate.reset();
     previousPalm = null;
     previousHands = 0;
 }
@@ -267,6 +276,7 @@ function resetOutputForNoHand(st) {
     st.deltaY = 0;
     st.pinch = false;
     st.confidence = 0;
+    st.modelCategory = null;
     st.debug = debugMode ? { curls: [false, false, false, false], ratios: [0, 0, 0, 0], rawX: 0, rawY: 0 } : null;
     resetTracking();
     confirmedHands = 0;
@@ -305,7 +315,7 @@ function updateHandCount(rawCount) {
     return { confirmed: confirmedHands, waiting: false };
 }
 
-function processResults(hands, handedness, nowMs, detectionElapsed) {
+function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
     const st = window.gestureState;
     const previousSampleAt = lastSampleAt;
     lastSampleAt = nowMs;
@@ -354,7 +364,24 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
         curls = curlResult.curls;
         ratios = curlResult.ratios;
         const pinchResult = pinchTracker.update(lm);
-        const type = Core.classifyGesture(lm, curls, pinchResult.pinch);
+        let type;
+        if (classifier === 'model') {
+            const categories = Array.isArray(gestures) ? gestures[0] || [] : [];
+            let best = null;
+            for (const item of categories) {
+                if (!best || (Number(item.score) || 0) > (Number(best.score) || 0)) best = item;
+            }
+            const category = best && best.categoryName ? best.categoryName : 'None';
+            const score = best ? Number(best.score) || 0 : 0;
+            // 捏合是几何判定（官方类别里没有），优先级高于模型类别
+            const mapped = pinchResult.pinch ? 'pinch' : Core.mapModelGesture(category);
+            type = categoryGate.update(mapped, mapped === 'pinch' ? 1 : score);
+            st.confidence = mapped === 'pinch' ? Math.max(0.85, score) : score;
+            st.modelCategory = category;
+        } else {
+            type = Core.classifyGesture(lm, curls, pinchResult.pinch);
+            st.modelCategory = null;
+        }
         st.gestureType = typeStabilizer.update(type, nowMs);
         st.pinch = pinchResult.pinch;
         st.pinchDistance = 0;
@@ -371,6 +398,7 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
         st.gestureType = 'unknown';
         st.isFist = false;
         st.pinch = false;
+        st.modelCategory = null;
     }
 
     const filteredX = palmXFilter.filter(rawX, nowMs);
@@ -405,9 +433,9 @@ function processResults(hands, handedness, nowMs, detectionElapsed) {
             st.dialStep = dial.step;
         }
     }
-    st.debug = debugMode ? { curls, ratios, rawX, rawY } : null;
+    st.debug = debugMode ? { curls, ratios, rawX, rawY, category: st.modelCategory, classifier } : null;
     if (debugMode) {
-        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}`);
+        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}|${classifier === 'model' ? st.modelCategory : 'heuristic'}`);
     } else {
         setStatus(statusFor(st.gestureType, count));
     }
@@ -476,14 +504,23 @@ function adaptInterval() {
 }
 
 function detectFrame() {
-    if (!running || pausedForVisibility || !video || video.readyState < 2 || !handLandmarker) return;
+    if (!running || pausedForVisibility || !video || video.readyState < 2) return;
+    if (!gestureRecognizer && !handLandmarker) return;
     const now = performance.now();
     if (now - lastDetectAt < effectiveInterval) return;
     lastDetectAt = now;
     const started = performance.now();
     try {
-        const results = handLandmarker.detectForVideo(video, now);
-        processResults(results.landmarks || [], results.handedness || [], now, performance.now() - started);
+        const results = gestureRecognizer
+            ? gestureRecognizer.recognizeForVideo(video, now)
+            : handLandmarker.detectForVideo(video, now);
+        processResults(
+            results.landmarks || [],
+            results.handedness || [],
+            now,
+            performance.now() - started,
+            results.gestures || []
+        );
         drawLandmarks(results.landmarks || []);
         consecutiveErrors = 0;
         adaptInterval();
@@ -511,15 +548,47 @@ async function createLandmarker(vision) {
     }
 }
 
+// 官方手势识别（类别 + 分数）；与 HandLandmarker 输出同一套关键点
+async function createGestureRecognizer(vision) {
+    const options = (delegate) => ({
+        baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
+        runningMode: 'VIDEO',
+        numHands: 2,
+        minHandDetectionConfidence: 0.6,
+        minHandPresenceConfidence: 0.6,
+        minTrackingConfidence: 0.6,
+        // 阈值放低到 0.4，把候选交给 CategoryGate 做 0.6/0.45 滞回
+        cannedGesturesClassifierOptions: { scoreThreshold: 0.4 }
+    });
+    if (forceCpu) return GestureRecognizer.createFromOptions(vision, options('CPU'));
+    try {
+        return await GestureRecognizer.createFromOptions(vision, options('GPU'));
+    } catch (gpuError) {
+        console.warn('GestureRecognizer GPU 初始化失败，改用 CPU:', gpuError);
+        return GestureRecognizer.createFromOptions(vision, options('CPU'));
+    }
+}
+
 function loadModel() {
-    if (handLandmarker) return Promise.resolve(handLandmarker);
+    if (gestureRecognizer || handLandmarker) return Promise.resolve();
     if (!modelPromise) {
         modelPromise = FilesetResolver.forVisionTasks(WASM_URL)
-            .then((vision) => createLandmarker(vision))
-            .then((landmarker) => {
-                handLandmarker = landmarker;
+            .then(async (vision) => {
+                if (classifierMode === 'model') {
+                    try {
+                        gestureRecognizer = await createGestureRecognizer(vision);
+                        classifier = 'model';
+                        window.gestureState.classifier = 'model';
+                        window.gestureState.ready = true;
+                        return;
+                    } catch (error) {
+                        console.warn('手势模型加载失败，回退到关键点启发式:', error);
+                    }
+                }
+                handLandmarker = await createLandmarker(vision);
+                classifier = 'legacy';
+                window.gestureState.classifier = 'legacy';
                 window.gestureState.ready = true;
-                return landmarker;
             })
             .catch((error) => {
                 modelPromise = null;

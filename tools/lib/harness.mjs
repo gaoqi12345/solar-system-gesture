@@ -70,6 +70,9 @@ export async function launchBrowser() {
     });
 }
 
+// MediaPipe / TFLite 的已知无害日志（不同版本以 error 级别输出）
+const BENIGN_CONSOLE = [/Created TensorFlow Lite XNNPACK delegate/i, /TFLite.*delegate/i];
+
 // 打开页面并采集控制台错误 / 页面异常 / 请求失败；同时把关键事件收集到 window.__ssgEvents
 export async function openPage(browser, { viewport = { width: 1280, height: 720 } } = {}) {
     const context = await browser.newContext({ permissions: ['camera'], viewport });
@@ -87,8 +90,13 @@ export async function openPage(browser, { viewport = { width: 1280, height: 720 
     const page = await context.newPage();
     const logs = { consoleErrors: [], pageErrors: [], failed: [], warnings: [] };
     page.on('console', (message) => {
-        if (message.type() === 'error') logs.consoleErrors.push(message.text());
-        else if (message.type() === 'warning') logs.warnings.push(message.text());
+        if (message.type() !== 'error') {
+            if (message.type() === 'warning') logs.warnings.push(message.text());
+            return;
+        }
+        const text = message.text();
+        if (BENIGN_CONSOLE.some((pattern) => pattern.test(text))) return;
+        logs.consoleErrors.push(text);
     });
     page.on('pageerror', (error) => logs.pageErrors.push(String(error)));
     page.on('requestfailed', (request) => logs.failed.push(`${request.url()} :: ${request.failure()?.errorText}`));
@@ -130,7 +138,8 @@ export function readState(page) {
         return {
             gesture: g ? {
                 ready: g.ready, enabled: g.enabled, hands: g.hands, gestureType: g.gestureType,
-                seq: g.seq, detectMs: Number(g.detectMs) || 0, confidence: Number(g.confidence) || 0
+                seq: g.seq, detectMs: Number(g.detectMs) || 0, confidence: Number(g.confidence) || 0,
+                classifier: g.classifier || null, modelCategory: g.modelCategory || null
             } : null,
             ssgGesture: window.ssgGesture ? { enabled: window.ssgGesture.isEnabled(), ready: window.ssgGesture.isReady() } : null,
             videoStreaming: !!byId('gesture-video')?.srcObject,
