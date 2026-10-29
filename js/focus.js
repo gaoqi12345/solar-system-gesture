@@ -9,6 +9,10 @@ var _gestureDirVec = new THREE.Vector3(); // 相机朝向（复用，避免每�
 var _gestureToVec = new THREE.Vector3(); // 相机→行星向量
 var _gestureNdcVec = new THREE.Vector3(); // 行星世界坐标 / NDC 投影
 var gestureInfoLastUpdate = 0;
+// ========== 自动巡航 ==========
+var CRUISE_TARGETS = ['Sun', 'Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'];
+var CRUISE_INTERVAL_SECONDS = 10;
+var CRUISE_ROTATE_SPEED = 0.45;
 // 取相机前方（且在画面内）距离最近的一颗行星或太阳
 function findNearestInFront() {
     // 节流：0.4s 内不重复刷新，防止面板内容闪烁
@@ -83,6 +87,7 @@ if (planetInfoCloseEl) {
 
 // ========== 点击聚焦行星 ==========
 function onClickCanvas(e) {
+    stopCruise();
     if (state.controlMode !== 'orbit') return;
     // 手势接管相机时忽略点击聚焦，避免两套相机逻辑互相拉扯
     if (window.gestureState && window.gestureState.enabled) return;
@@ -142,11 +147,67 @@ function onDblClickCanvas(e) {
 }
 
 function resetView() {
+    stopCruise();
     if (state.controlMode === 'fly') toggleControlMode();
     state.focusRef = null;
     state.focusTarget = new THREE.Vector3(0, 0, 0);
     hidePlanetInfo();
 }
+
+// ========== 自动巡航 / 电影模式 ==========
+// 每 10 秒按太阳→水星→…→海王星顺序取景，同时让 OrbitControls 缓慢环绕。
+function setCruise(enabled) {
+    var next = !!enabled;
+    if (state.cruise.enabled === next) return state.cruise.enabled;
+    state.cruise.enabled = next;
+    state.cruise.elapsed = 0;
+    state.cruise.index = -1;
+    if (state.controls) {
+        state.controls.autoRotate = next;
+        state.controls.autoRotateSpeed = CRUISE_ROTATE_SPEED;
+    }
+    if (next) {
+        // 巡航与手势相机会互相抢控制权：无声关闭手势（不写入用户偏好）
+        try {
+            if (window.ssgGesture && typeof window.ssgGesture.isEnabled === 'function' && window.ssgGesture.isEnabled()) {
+                window.ssgGesture.disable({remember: false});
+            }
+        } catch (error) { /* 手势模块未就绪 */ }
+        cruiseAdvance();
+    }
+    window.dispatchEvent(new CustomEvent('ssg-cruise-state', {detail: {enabled: next}}));
+    return next;
+}
+
+function cruiseAdvance() {
+    state.cruise.index = (state.cruise.index + 1) % CRUISE_TARGETS.length;
+    focusByName(CRUISE_TARGETS[state.cruise.index]);
+}
+
+function updateCruise(delta) {
+    if (!state.cruise.enabled) return;
+    state.cruise.elapsed += delta;
+    if (state.cruise.elapsed < CRUISE_INTERVAL_SECONDS) return;
+    state.cruise.elapsed = 0;
+    cruiseAdvance();
+}
+
+function toggleCruise() {
+    return setCruise(!state.cruise.enabled);
+}
+
+function stopCruise() {
+    if (state.cruise.enabled) setCruise(false);
+}
+
+function isCruising() {
+    return state.cruise.enabled;
+}
+
+// 手势启用时自动退出巡航，避免两套相机控制互相拉扯
+window.addEventListener('ssg-gesture-state', function (event) {
+    if (event && event.detail && event.detail.enabled) stopCruise();
+});
 
 function focusByName(name) {
     if (name === 'Sun') {
@@ -170,6 +231,7 @@ function focusByName(name) {
 
 // 按轨道顺序切换聚焦目标（+1 下一个，-1 上一个）；从太阳或未聚焦开始则从第一个行星起
 function cyclePlanet(direction) {
+    stopCruise();
     if (state.planets.length === 0) return false;
     var currentIndex = -1;
     for (var i = 0; i < state.planets.length; i++) {
@@ -249,4 +311,9 @@ export {
     cyclePlanet,
     updateFocus,
     registerPointerHandlers,
+    setCruise,
+    toggleCruise,
+    stopCruise,
+    isCruising,
+    updateCruise,
 };

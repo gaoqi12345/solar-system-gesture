@@ -20,6 +20,7 @@
   - 👌 拇指-食指捏合：对相机前方最近的行星（或太阳）自动取景并显示信息
   - 👍 竖拇指：重置视图（回到太阳）
 - **手势隐私开关**：控制条上的「启用手势 / 关闭手势」按钮；关闭后立即停止摄像头轨道（熄灭指示灯），选择会写入 localStorage 记住（`?nogesture=1` 可一次性禁用且不记忆）。首次访问默认不启用手势，点击后才下载模型并请求摄像头（避免首屏下载 17.6MB 与权限弹窗）
+- **视角工具**：控制条新增「巡航」「截图」「全屏」——巡航每 10 秒按太阳→海王星顺序自动取景并缓慢环绕（`C`）；截图把当前 canvas 保存为 PNG；全屏使用浏览器 Fullscreen API
 - **键鼠控制**：
   - 左键拖拽：旋转
   - 滚轮：前进/后退
@@ -29,7 +30,7 @@
   - 双击：回到太阳
   - 按 F：切换自由飞行模式
 - **时间控制**：暂停/继续、0.25×～5× 倍速与**倒放**（`X` 或控制条按钮），作用于行星公转/自转等全部仿真运动；控制条实时显示**模拟日期**（1× 时 1000 秒 = 1 地球年，自 2026-01-01 起算，倒放时日期回退）
-- **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | X 倒放 | R / Esc 回到太阳 | ←/→ 上一个/下一个行星 | G 手势开关
+- **快捷键**：空格 暂停/继续 | `[` `]` 减速/加速 | X 倒放 | R / Esc 回到太阳 | ←/→ 上一个/下一个行星 | C 巡航 | G 手势开关
 - **加载进度**：纹理加载进度条，加载完成后进入场景
 - **健壮性与省电**：
   - 页面切到后台自动暂停手势检测；后台超过 60 秒自动**释放摄像头**（熄灭指示灯），回到前台自动恢复（不改变你的开关偏好）
@@ -165,7 +166,7 @@ solar-system-gesture/
 
 ## 参数调优（URL 参数）
 
-手感参数都可以通过 URL 覆盖，无需改代码，例如：`http://localhost:8000/?sens=3&speed=50&debug=1`。分享固定视角：`?focus=Saturn&paused=1&tex=2k`。
+手感参数都可以通过 URL 覆盖，无需改代码，例如：`http://localhost:8000/?sens=3&speed=50&debug=1`。分享固定视角：`?focus=Saturn&paused=1&tex=2k`；自动巡航：`?cruise=1`。
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
@@ -187,6 +188,7 @@ solar-system-gesture/
 | `seed` | - | 数字种子：固定行星/卫星/轨道粒子/星空的初始分布（便于截图对比与视觉回归） |
 | `focus` | - | 初始聚焦行星（如 `?focus=Earth`，不区分大小写），进入后自动取景并显示信息 |
 | `paused` | - | `1` 以暂停状态打开（配合 `?focus=...` 可分享固定视角） |
+| `cruise` | - | `1` 打开即进入自动巡航（优先于 `?focus`；与手势互斥，按 C 或点击巡航按钮退出） |
 | `tex` | `1k`（移动端 `512`） | `512` / `1k` / `2k` 强制档位；默认桌面 1K WebP、触屏或内存 ≤2GB 用 512 WebP，`?tex=2k` 切到 2K JPEG |
 
 `sens=3.5` 与 `speed=45` 为推荐的舒适默认值（旋转跟手且不飘，移动速度与视距自适应配合）；偏好更灵敏/更快时再通过 URL 覆盖。
@@ -221,6 +223,14 @@ SSG.time.getState();             // { paused, speed, simDays }（simDays 自 202
 SSG.camera.focusByName('Earth'); // 自动取景并持续跟随；找不到返回 false
 SSG.camera.resetView();          // 回到太阳
 
+// 巡航 / 截图 / 全屏
+SSG.cruise.enable();             // 每 10 秒切换行星 + 缓慢环绕；与手势互斥
+SSG.cruise.toggle();             // 返回新的开启状态
+SSG.cruise.isEnabled();
+SSG.capture();                   // Promise<Blob|null>：下一帧渲染后的 canvas PNG
+SSG.fullscreen.toggle();         // Promise<boolean>：进入/退出全屏
+SSG.fullscreen.isSupported();
+
 // 手势开关（关闭会停止摄像头轨道，熄灭指示灯）
 SSG.gesture.enable();            // 等价 ssgGesture.enable() -> Promise<boolean>
 SSG.gesture.disable();
@@ -229,6 +239,7 @@ SSG.gesture.isEnabled();
 // window 事件
 // 'ssg-time-state'    { paused, speed, simDays }（运行中约每 500ms 派发一次以刷新日期）
 // 'ssg-gesture-state' { enabled, reason: 'init' | 'user' | 'url' | 'error' }
+// 'ssg-cruise-state'  { enabled }
 // 'ssg-load-progress' { loaded, total }
 // 'ssg-load-done'     {}
 // 'ssg-quality-state' { pixelRatio, level }   // 低帧率自适应降分辨率时派发

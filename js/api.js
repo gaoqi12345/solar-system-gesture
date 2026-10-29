@@ -1,7 +1,23 @@
 import {state} from './state.js';
 import {setSpeed, togglePause, setPaused, toggleReverse, getSimDays, setScaleMode} from './time.js';
-import {focusByName, resetView} from './focus.js';
+import {focusByName, resetView, setCruise, toggleCruise, stopCruise, isCruising} from './focus.js';
 import {TEXTURE_TIER} from './assets.js';
+
+// 截图：请求在下一帧 render 后读取画布（见 animate.js）
+function captureFrame() {
+    if (!state.renderer) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+        state.capture = {resolve: resolve};
+    });
+}
+
+function toggleFullscreen() {
+    if (!document.fullscreenEnabled) return Promise.resolve(false);
+    if (document.fullscreenElement) {
+        return document.exitFullscreen().then(function () { return false; }).catch(function () { return false; });
+    }
+    return document.documentElement.requestFullscreen().then(function () { return true; }).catch(function () { return false; });
+}
 function installApi() {
     window.SSG = {
         time: {
@@ -14,6 +30,13 @@ function installApi() {
             },
         },
         camera: {focusByName: focusByName, resetView: resetView},
+        cruise: {enable: function () { return setCruise(true); }, disable: stopCruise, toggle: toggleCruise, isEnabled: isCruising},
+        capture: captureFrame,
+        fullscreen: {
+            isSupported: function () { return !!document.fullscreenEnabled; },
+            isActive: function () { return !!document.fullscreenElement; },
+            toggle: toggleFullscreen,
+        },
         texture: {tier: TEXTURE_TIER},
         gesture: {
             enable: function () {

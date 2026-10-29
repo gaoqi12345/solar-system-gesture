@@ -1,7 +1,7 @@
 import {state} from './state.js';
 import {SUN_RADIUS, clampNum} from './data.js';
 import {simDelta, dispatchTimeState, updateScaleMix} from './time.js';
-import {updateFocus} from './focus.js';
+import {updateFocus, updateCruise} from './focus.js';
 import {applyGestureControl, gestureReset} from './gesture-control.js';
 import {hidePlanetInfo} from './panels.js';
 var gestureInfoShown = false;
@@ -119,6 +119,7 @@ function startAnimation() {
     var useGesture = !!(gs && gs.ready && gs.enabled);
 
     updateFocus(delta);
+    updateCruise(delta);
 
     if (useGesture) {
         if (state.controls.enabled) state.controls.enabled = false;
@@ -199,5 +200,19 @@ function startAnimation() {
     }
 
     state.renderer.render(state.scene, state.camera);
+
+    // 截图请求：在 render 之后的同一帧读取画布，preserveDrawingBuffer=false 也能拿到内容
+    if (state.capture) {
+        var captureRequest = state.capture;
+        state.capture = null;
+        var canvas = state.renderer.domElement;
+        if (canvas && typeof canvas.toBlob === 'function') {
+            canvas.toBlob(function (blob) {
+                captureRequest.resolve(blob);
+            }, 'image/png');
+        } else {
+            captureRequest.resolve(null);
+        }
+    }
 }
 export {startAnimation};

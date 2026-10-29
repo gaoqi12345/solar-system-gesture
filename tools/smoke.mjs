@@ -6,6 +6,7 @@
 //   node tools/smoke.mjs --long     追加"后台 60 秒释放摄像头 → 自动重连"场景（约 +70 秒）
 // 环境变量：
 //   SSG_CHANNEL=chromium            使用已安装的 Chromium（默认系统 Chrome）
+import fs from 'node:fs';
 import { startServer, launchBrowser, openPage, readState, setHidden } from './lib/harness.mjs';
 
 const LONG = process.argv.includes('--long');
@@ -266,6 +267,62 @@ await runScenario(
         check('深链页面无请求失败', logs.failed.length === 0, logs.failed[0] || '');
     },
     '/?focus=Earth&paused=1&debug=1&gesture=1'
+);
+
+// ---------- 3c. 巡航 / 截图 / 全屏 ----------
+section('视图工具');
+await runScenario(
+    'viewTools',
+    async (page) => {
+        const loaded = await waitFor(page, (s) => s.cruise !== null && s.events.some((e) => e.type === 'ssg-load-done'), {
+            timeout: 30000,
+        });
+        check('巡航/截图/全屏按钮齐全', loaded.els.cruise && loaded.els.screenshot && loaded.els.fullscreen);
+        check('?cruise=1 自动开启巡航', loaded.cruise === true, String(loaded.cruise));
+        const autoRotate = await page.evaluate(() => window.__ssgDebug.controls.autoRotate);
+        check('巡航启用自动环绕', autoRotate === true);
+        await page.waitForTimeout(800);
+        const first = await readState(page);
+        check('巡航首个目标是太阳', first.planetInfo === '太阳', String(first.planetInfo));
+
+        const [download] = await Promise.all([
+            page.waitForEvent('download', { timeout: 15000 }),
+            page.click('#screenshot-toggle'),
+        ]);
+        const downloadPath = await download.path();
+        const bytes = fs.readFileSync(downloadPath);
+        const isPng = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
+        check('截图下载有效 PNG', isPng && bytes.length > 20000,
+            `${download.suggestedFilename()} ${Math.round(bytes.length / 1024)}KB`);
+
+        await page.click('#cruise-toggle');
+        await page.waitForTimeout(300);
+        const off = await readState(page);
+        check('关闭巡航', off.cruise === false && (await page.evaluate(() => window.__ssgDebug.controls.autoRotate)) === false);
+
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.keyboard.press('c');
+        await page.waitForTimeout(300);
+        const onKey = await readState(page);
+        check('C 键切换巡航', onKey.cruise === true, String(onKey.cruise));
+        if (LONG) {
+            await page.waitForTimeout(10500);
+            const next = await readState(page);
+            check('巡航 10 秒后切换到下一目标（水星）', next.planetInfo === '水星', String(next.planetInfo));
+        }
+
+        const supported = await page.evaluate(() => document.fullscreenEnabled);
+        check('浏览器支持全屏 API', supported === true);
+        if (supported) {
+            await page.click('#fullscreen-toggle');
+            await page.waitForTimeout(600);
+            check('全屏按钮进入全屏', (await readState(page)).fullscreen === true);
+            await page.click('#fullscreen-toggle');
+            await page.waitForTimeout(600);
+            check('全屏按钮退出全屏', (await readState(page)).fullscreen === false);
+        }
+    },
+    '/?cruise=1&nogesture=1&debug=1'
 );
 
 // ---------- 4. 手势开关（隐私）----------

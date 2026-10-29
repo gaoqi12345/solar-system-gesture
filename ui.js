@@ -65,6 +65,9 @@
     var speedGroup = get('time-speed');
     var scaleGroup = get('scale-toggle');
     var gestureButton = get('gesture-toggle');
+    var cruiseButton = get('cruise-toggle');
+    var screenshotButton = get('screenshot-toggle');
+    var fullscreenButton = get('fullscreen-toggle');
     var langButton = get('lang-toggle');
     var controls = get('controls');
     var loading = get('loading');
@@ -386,6 +389,53 @@
         }
     }
 
+    // ========== 巡航 / 截图 / 全屏 ==========
+    function updateCruiseState(enabled) {
+        if (!cruiseButton) return;
+        var active = enabled === true;
+        cruiseButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (active) cruiseButton.classList.add('is-active');
+        else cruiseButton.classList.remove('is-active');
+    }
+
+    function updateFullscreenState() {
+        if (!fullscreenButton) return;
+        var active = !!document.fullscreenElement;
+        fullscreenButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+        if (active) fullscreenButton.classList.add('is-active');
+        else fullscreenButton.classList.remove('is-active');
+        fullscreenButton.disabled = !document.fullscreenEnabled;
+    }
+
+    function downloadBlob(blob) {
+        var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement('a');
+        link.href = url;
+        link.download = 'solar-system-' + stamp + '.png';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () {
+            URL.revokeObjectURL(url);
+        }, 1000);
+    }
+
+    function takeScreenshot() {
+        if (!window.SSG || typeof window.SSG.capture !== 'function') return;
+        if (screenshotButton) screenshotButton.disabled = true;
+        window.SSG.capture()
+            .then(function (blob) {
+                if (blob) downloadBlob(blob);
+            })
+            .catch(function (error) {
+                console.warn('截图失败:', error);
+            })
+            .then(function () {
+                if (screenshotButton) screenshotButton.disabled = false;
+            });
+    }
+
     on(window, 'ssg-gesture-state', function (event) {
         updateGestureState(event && event.detail);
         updateGestureAvailability();
@@ -420,6 +470,35 @@
             updateGestureAvailability();
         }
     });
+
+    on(cruiseButton, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : cruiseButton);
+        var enabled = false;
+        try {
+            enabled = window.SSG && window.SSG.cruise && typeof window.SSG.cruise.toggle === 'function'
+                ? window.SSG.cruise.toggle() === true
+                : false;
+        } catch (error) { enabled = false; }
+        updateCruiseState(enabled);
+    });
+
+    on(window, 'ssg-cruise-state', function (event) {
+        updateCruiseState(event && event.detail && event.detail.enabled);
+    });
+
+    on(screenshotButton, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : screenshotButton);
+        takeScreenshot();
+    });
+
+    on(fullscreenButton, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : fullscreenButton);
+        if (window.SSG && window.SSG.fullscreen && typeof window.SSG.fullscreen.toggle === 'function') {
+            window.SSG.fullscreen.toggle().then(updateFullscreenState, updateFullscreenState);
+        }
+    });
+
+    on(document, 'fullscreenchange', updateFullscreenState);
 
     on(window, 'ssg-load-progress', function (event) {
         var detail = event && event.detail;
@@ -508,6 +587,8 @@
 
     readInitialTimeState();
     readInitialScaleState();
+    updateCruiseState(false);
+    updateFullscreenState();
     updateGestureState({ enabled: lastGestureEnabled });
     updateGestureAvailability();
     updateLanguageButton();

@@ -141,6 +141,8 @@ export function readState(page) {
                 seq: g.seq, detectMs: Number(g.detectMs) || 0, confidence: Number(g.confidence) || 0,
                 classifier: g.classifier || null, modelCategory: g.modelCategory || null
             } : null,
+            cruise: window.SSG?.cruise?.isEnabled?.() ?? null,
+            fullscreen: document.fullscreenElement !== null,
             textureTier: window.SSG?.texture?.tier ?? null,
             textureUrls: (() => {
                 try {
@@ -231,6 +233,7 @@ export function readState(page) {
                 controls: !!byId('controls'), toggle: !!byId('gesture-toggle'), pause: !!byId('time-pause'),
                 speed: !!byId('time-speed'), bar: !!byId('loading-bar'), hud: !!byId('gesture-hud'),
                 scaleToggle: !!byId('scale-toggle'),
+                cruise: !!byId('cruise-toggle'), screenshot: !!byId('screenshot-toggle'), fullscreen: !!byId('fullscreen-toggle'),
                 speeds: Array.from(document.querySelectorAll('[data-speed]')).map((b) => b.dataset.speed),
                 scales: Array.from(document.querySelectorAll('[data-scale]')).map((b) => b.dataset.scale)
             },

@@ -1,6 +1,6 @@
 import {state} from './state.js';
 import {showContextMessage, hideContextMessage} from './assets.js';
-import {resetView, cyclePlanet} from './focus.js';
+import {resetView, cyclePlanet, toggleCruise} from './focus.js';
 // ========== 窗口大小调整 ==========
 function onWindowResize() {
     state.camera.aspect = window.innerWidth / window.innerHeight;
@@ -49,6 +49,9 @@ function onKeyDown(e) {
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         cyclePlanet(e.key === 'ArrowRight' ? 1 : -1);
+    } else if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        toggleCruise();
     }
 }
 

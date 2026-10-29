@@ -742,8 +742,8 @@ window.ssgGesture = {
         savePreference('on');
         return enableGesture('user');
     },
-    disable() {
-        savePreference('off');
+    disable(options) {
+        if (!options || options.remember !== false) savePreference('off');
         disableGesture('user');
     },
     isEnabled() {
@@ -782,6 +782,8 @@ function initGesture() {
 // 回访用户/显式 ?gesture=1：等首屏纹理加载完成再启动摄像头与模型，避免 17.6MB 抢首屏带宽。
 // 兜底 6 秒：即使 load-done 未触发（纹理异常等）也按原逻辑启用。
 function scheduleAutoEnable() {
+    // 巡航模式优先：用户明确要求自动巡航时不要自动开启手势（点击手势按钮仍可切换）
+    if (window.SSG && window.SSG.cruise && window.SSG.cruise.isEnabled && window.SSG.cruise.isEnabled()) return;
     if (window.__ssgSceneLoaded) {
         enableGesture('init');
         return;

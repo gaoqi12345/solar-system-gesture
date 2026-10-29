@@ -47,6 +47,7 @@ function applyUrlState() {
         window.SSG.camera.focusByName(name);
     }
     if (params.get('paused') === '1') window.SSG.time.setPaused(true);
+    if (params.get('cruise') === '1') window.SSG.cruise.enable();
 }
 function init() {
     try {

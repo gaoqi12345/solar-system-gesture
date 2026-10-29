@@ -73,7 +73,7 @@ async function captureViews(page) {
 
     const shots = [];
     for (const view of VIEWS) {
-        await page.evaluate(({ view, viewport }) => {
+        const dataUrl = await page.evaluate(({ view, viewport }) => {
             const d = window.__ssgDebug;
             const THREE = window.THREE;
             window.SSG.time.setPaused(true);
@@ -130,10 +130,13 @@ async function captureViews(page) {
             });
 
             d.renderer.render(d.scene, d.camera);
+            // 直接读取 WebGL canvas（不含 DOM 控制条等覆盖层），避免 UI 改版污染视觉基线
+            return d.renderer.domElement.toDataURL('image/png');
         }, { view, viewport: VIEWPORT });
 
-        await page.waitForTimeout(50);
-        const buffer = await page.locator('#container canvas').screenshot({ type: 'png' });
+        const base64 = String(dataUrl || '').split(',')[1] || '';
+        const buffer = Buffer.from(base64, 'base64');
+        if (!buffer.length) throw new Error(`截图失败: ${view.name}`);
         shots.push({ name: view.name, buffer });
         console.log(`  captured ${view.name}.png (${Math.round(buffer.length / 1024)} KB)`);
     }

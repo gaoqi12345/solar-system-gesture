@@ -121,6 +121,7 @@ body.has-planet-info #info {
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-wrap: wrap;
     gap: 8px;
     max-width: calc(100vw - 40px);
     padding: 9px;

@@ -45,6 +45,8 @@ const state = {
     },
     time: {paused: false, speed: 1, clockMs: 0, dispatchAt: 0},
     scale: {mode: getInitialScaleMode(), mix: 0, applied: 0},
+    cruise: {enabled: false, elapsed: 0, index: -1},
+    capture: null,
     quality: {
         levels: [Math.min(window.devicePixelRatio || 1, 2), 1.5, 1],
         idx: 0,
