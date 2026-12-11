@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PREFIXES = ['app', 'loading', 'info', 'controls', 'date', 'help', 'planetinfo', 'hud', 'gesture', 'sun', 'type', 'unit', 'misc'];
+const PREFIXES = ['app', 'loading', 'info', 'controls', 'date', 'nav', 'planet', 'help', 'planetinfo', 'hud', 'gesture', 'error', 'sun', 'type', 'unit', 'misc'];
 
 function readText(rel) {
     return fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -32,11 +32,19 @@ function parseDict() {
 function collectUsedKeys() {
     const used = new Set();
     const html = readText('index.html');
-    const attrRe = /data-i18n(?:-html|-title)?="([^"]+)"/g;
+    const attrRe = /data-i18n(?:-html|-title|-aria-label)?="([^"]+)"/g;
     let match;
     while ((match = attrRe.exec(html))) used.add(match[1]);
 
     const jsFiles = ['ui.js', 'gesture.js', 'main.js'];
+    const i18nSource = readText('i18n.js');
+    const applyIdx = i18nSource.indexOf('function applyStatic()');
+    if (applyIdx >= 0) {
+        const tail = i18nSource.slice(applyIdx);
+        const tailRe = /t\('([A-Za-z][A-Za-z0-9_.]+)'\)/g;
+        let tm;
+        while ((tm = tailRe.exec(tail))) used.add(tm[1]);
+    }
     const jsDir = path.join(ROOT, 'js');
     if (fs.existsSync(jsDir)) {
         for (const name of fs.readdirSync(jsDir)) if (name.endsWith('.js')) jsFiles.push(`js/${name}`);
@@ -57,6 +65,7 @@ const missingZh = [...used].filter((key) => !dict.zh.has(key)).sort();
 const missingEn = [...used].filter((key) => !dict.en.has(key)).sort();
 const onlyZh = [...dict.zh].filter((key) => !dict.en.has(key)).sort();
 const onlyEn = [...dict.en].filter((key) => !dict.zh.has(key)).sort();
+const unused = [...dict.zh].filter((key) => !used.has(key)).sort();
 
 console.log(`字典键：zh ${dict.zh.size} / en ${dict.en.size}；使用中的键：${used.size}`);
 let failed = false;
@@ -65,6 +74,7 @@ for (const [label, list] of [
     ['en 缺失', missingEn],
     ['仅 zh 有', onlyZh],
     ['仅 en 有', onlyEn],
+    ['未使用键', unused],
 ]) {
     if (list.length === 0) {
         console.log(`  [ok]   ${label}：0`);

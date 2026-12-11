@@ -48,7 +48,7 @@ function createGlowMaterial(color, baseOpacity) {
 
 // ========== 创建太阳 ==========
 function createSun() {
-    var geometry = new THREE.SphereGeometry(20, 128, 128);
+    var geometry = new THREE.SphereGeometry(20, 64, 64);
 
     // 太阳 - 使用真实纹理
     var sunMaterial = new THREE.MeshBasicMaterial({
@@ -125,16 +125,17 @@ function createLensFlare() {
     state.scene.add(mainGlow);
     state.flareSprites.push({sprite: mainGlow, baseOpacity: 1});
 
-    // 十字光芒（4 条细长光带，绕视线轴旋转 45° 分布）
+    // 十字光芒（4 条细长光带，共享同一张渐变纹理，绕视线轴旋转 45° 分布）
+    var rayTexture = makeGlowTexture(256, [
+        [0, 'rgba(255,255,255,0.9)'],
+        [0.1, 'rgba(255,240,200,0.5)'],
+        [0.4, 'rgba(255,200,120,0.1)'],
+        [1, 'rgba(255,180,100,0)'],
+    ]);
     for (var i = 0; i < 4; i++) {
         var ray = new THREE.Sprite(
             new THREE.SpriteMaterial({
-                map: makeGlowTexture(256, [
-                    [0, 'rgba(255,255,255,0.9)'],
-                    [0.1, 'rgba(255,240,200,0.5)'],
-                    [0.4, 'rgba(255,200,120,0.1)'],
-                    [1, 'rgba(255,180,100,0)'],
-                ]),
+                map: rayTexture,
                 transparent: true,
                 opacity: 0.35,
                 blending: THREE.AdditiveBlending,

@@ -8,12 +8,17 @@ const params = new URLSearchParams(location.search);
 const enabledByUrl = params.get('nogesture') !== '1';
 const forceByUrl = params.get('gesture') === '1';
 const forceCpu = params.get('cpu') === '1';
+const allowWorker =
+    params.get('worker') !== '0' &&
+    typeof Worker === 'function' &&
+    typeof createImageBitmap === 'function' &&
+    typeof OffscreenCanvas !== 'undefined';
 const debugMode = params.get('debug') === '1';
 const intervalMs = positiveNumber(params.get('interval'), 33);
 const minCutOff = positiveNumber(params.get('mincutoff'), 1.0);
 const beta = nonNegativeNumber(params.get('beta'), 0.01);
 const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.8);
-const resolution = parseResolution(params.get('res') || '1280x720');
+const resolution = parseResolution(params.get('res') || '640x480');
 
 const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 100) : null;
 const holds = holdOverride === null ? {} : {
@@ -38,7 +43,7 @@ function nonNegativeNumber(value, fallback) {
 
 function parseResolution(value) {
     const match = /^\s*(\d+)\s*x\s*(\d+)\s*$/i.exec(value);
-    if (!match) return { width: 1280, height: 720 };
+    if (!match) return { width: 640, height: 480 };
     return { width: Math.max(1, Number(match[1])), height: Math.max(1, Number(match[2])) };
 }
 
@@ -67,6 +72,7 @@ window.gestureState = {
     detectMs: 0,
     detectFps: 0,
     classifier: 'model',
+    backend: 'none',
     modelCategory: null,
     debug: null
 };
@@ -76,6 +82,9 @@ let canvas = null;
 let ctx = null;
 let statusEl = null;
 let gestureRecognizer = null;
+let gestureWorker = null;
+let workerBusy = false;
+let lastMainTimestamp = 0;
 let modelPromise = null;
 let running = false;
 let frameCallbackHandle = null;
@@ -87,6 +96,7 @@ let releasedForVisibility = false; // 后台超过阈值后已释放摄像头（
 let visibilityTimer = null;
 let effectiveInterval = intervalMs; // 自适应检测间隔（ms），运行时按推理耗时调整
 let lastDetectAt = 0;
+let lastVideoMediaTime = -1;
 let lastSampleAt = null;
 let consecutiveErrors = 0;
 let lastStatus = '';
@@ -147,9 +157,15 @@ function describeCameraError(error) {
     return 'gesture.errorGeneric';
 }
 
-function dispatchGestureState(reason) {
+function dispatchGestureState(reason, extra = {}) {
     window.dispatchEvent(new CustomEvent('ssg-gesture-state', {
-        detail: { enabled: running, reason }
+        detail: {
+            enabled: running,
+            reason,
+            loading: Boolean(enablePromise) && !running,
+            streaming: Boolean(video && video.srcObject),
+            ...extra
+        }
     }));
 }
 
@@ -164,7 +180,7 @@ function ensureElements() {
 
 function resetDisabledState() {
     const st = window.gestureState;
-    st.ready = Boolean(gestureRecognizer);
+    st.ready = Boolean(gestureRecognizer || gestureWorker);
     st.enabled = false;
     st.hands = 0;
     st.isFist = false;
@@ -369,9 +385,11 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         const palm = lm[Core.IDX.PALM];
         rawX = palm.x * 2 - 1;
         rawY = -(palm.y * 2 - 1);
-        const curlResult = curlTracker.update(lm);
-        curls = curlResult.curls;
-        ratios = curlResult.ratios;
+        if (debugMode) {
+            const curlResult = curlTracker.update(lm);
+            curls = curlResult.curls;
+            ratios = curlResult.ratios;
+        }
         const pinchResult = pinchTracker.update(lm);
         const categories = Array.isArray(gestures) ? gestures[0] || [] : [];
         let best = null;
@@ -450,14 +468,25 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         ? { curls, ratios, rawX, rawY, category: st.modelCategory, front: st.palmFront, amp: st.autoRange }
         : null;
     if (debugMode) {
-        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${curls.map((v) => v ? '1' : '0').join('')}|${st.modelCategory}`);
+        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${st.backend}|${curls.map((v) => v ? '1' : '0').join('')}|${st.modelCategory}`);
     } else {
         setStatus(statusFor(st.gestureType, count));
     }
 }
 
+function syncCanvasSize() {
+    if (!canvas || !video) return;
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (vw > 0 && vh > 0 && (canvas.width !== vw || canvas.height !== vh)) {
+        canvas.width = vw;
+        canvas.height = vh;
+    }
+}
+
 function drawLandmarks(hands) {
     if (!ctx || !canvas) return;
+    syncCanvasSize();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     for (const lm of hands || []) drawHand(lm);
 }
@@ -486,10 +515,14 @@ function drawHand(lm) {
 function scheduleDetection() {
     if (!running || pausedForVisibility || !video) return;
     if (typeof video.requestVideoFrameCallback === 'function') {
-        frameCallbackHandle = video.requestVideoFrameCallback(() => {
+        frameCallbackHandle = video.requestVideoFrameCallback((_now, metadata) => {
             frameCallbackHandle = null;
             if (!running || pausedForVisibility) return;
-            detectFrame();
+            const mediaTime = metadata && typeof metadata.mediaTime === 'number' ? metadata.mediaTime : -1;
+            if (mediaTime < 0 || mediaTime !== lastVideoMediaTime) {
+                lastVideoMediaTime = mediaTime;
+                detectFrame();
+            }
             scheduleDetection();
         });
     } else {
@@ -518,28 +551,59 @@ function adaptInterval() {
     }
 }
 
+function handleDetectionOutput(landmarks, handedness, gestures, timestampMs, elapsedMs) {
+    processResults(landmarks, handedness, timestampMs, elapsedMs, gestures);
+    drawLandmarks(landmarks);
+    consecutiveErrors = 0;
+    adaptInterval();
+}
+
+function handleDetectionError() {
+    consecutiveErrors++;
+    if (consecutiveErrors > 30) setStatus('gesture.detectionFailing');
+}
+
 function detectFrame() {
     if (!running || pausedForVisibility || !video || video.readyState < 2) return;
-    if (!gestureRecognizer) return;
+    if (!gestureWorker && !gestureRecognizer) return;
     const now = performance.now();
     if (now - lastDetectAt < effectiveInterval) return;
+
+    if (gestureWorker) {
+        if (workerBusy) return;
+        workerBusy = true;
+        lastDetectAt = now;
+        createImageBitmap(video)
+            .then((bitmap) => {
+                if (!running || pausedForVisibility || !gestureWorker) {
+                    if (typeof bitmap.close === 'function') bitmap.close();
+                    workerBusy = false;
+                    return;
+                }
+                gestureWorker.postMessage({ type: 'detect', bitmap, timestampMs: now }, [bitmap]);
+            })
+            .catch(() => {
+                workerBusy = false;
+                handleDetectionError();
+            });
+        return;
+    }
+
     lastDetectAt = now;
     const started = performance.now();
     try {
-        const results = gestureRecognizer.recognizeForVideo(video, now);
-        processResults(
+        const ts = Math.max(lastMainTimestamp + 1, Math.round(now));
+        lastMainTimestamp = ts;
+        const results = gestureRecognizer.recognizeForVideo(video, ts);
+        handleDetectionOutput(
             results.landmarks || [],
             results.handedness || [],
+            results.gestures || [],
             now,
-            performance.now() - started,
-            results.gestures || []
+            performance.now() - started
         );
-        drawLandmarks(results.landmarks || []);
-        consecutiveErrors = 0;
-        adaptInterval();
     } catch (error) {
-        consecutiveErrors++;
-        if (consecutiveErrors > 30) setStatus('gesture.detectionFailing');
+        handleDetectionError();
     }
 }
 
@@ -575,13 +639,78 @@ async function createGestureRecognizer(vision, GestureRecognizer) {
     }
 }
 
+function initGestureWorker() {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let worker;
+        try {
+            worker = new Worker('./js/gesture-worker.js');
+        } catch (err) {
+            reject(err);
+            return;
+        }
+        const finishError = (err) => {
+            if (settled) return;
+            settled = true;
+            try { worker.terminate(); } catch (e) { /* ignore */ }
+            reject(err);
+        };
+        worker.onmessage = (event) => {
+            const msg = event && event.data;
+            if (!msg) return;
+            if (msg.type === 'init-ok') {
+                if (settled) return;
+                settled = true;
+                resolve(worker);
+                return;
+            }
+            if (msg.type === 'init-error') {
+                finishError(new Error(msg.message || 'Gesture worker init error'));
+                return;
+            }
+            if (msg.type === 'detect-ok') {
+                workerBusy = false;
+                if (!running || pausedForVisibility) return;
+                handleDetectionOutput(msg.landmarks, msg.handedness, msg.gestures, msg.timestampMs, msg.elapsedMs);
+                return;
+            }
+            if (msg.type === 'detect-error') {
+                workerBusy = false;
+                if (!running || pausedForVisibility) return;
+                handleDetectionError();
+            }
+        };
+        worker.onerror = (err) => {
+            workerBusy = false;
+            if (!settled) {
+                finishError(err || new Error('Gesture worker script error'));
+            } else {
+                handleDetectionError();
+            }
+        };
+        worker.postMessage({ type: 'init', forceCpu });
+    });
+}
+
 function loadModel() {
-    if (gestureRecognizer) return Promise.resolve();
+    if (gestureRecognizer || gestureWorker) return Promise.resolve();
     if (!modelPromise) {
         modelPromise = (async () => {
+            if (allowWorker) {
+                try {
+                    gestureWorker = await initGestureWorker();
+                    window.gestureState.backend = 'worker';
+                    window.gestureState.ready = true;
+                    return;
+                } catch (workerError) {
+                    console.warn('手势 Worker 初始化失败，自动回退主线程推理:', workerError);
+                    gestureWorker = null;
+                }
+            }
             const { FilesetResolver, GestureRecognizer } = await loadVisionApi();
             const vision = await FilesetResolver.forVisionTasks(WASM_URL);
             gestureRecognizer = await createGestureRecognizer(vision, GestureRecognizer);
+            window.gestureState.backend = 'main';
             window.gestureState.ready = true;
         })().catch((error) => {
             modelPromise = null;
@@ -624,18 +753,22 @@ async function enableGesture(reason = 'user') {
                 throw new Error('Camera access is unavailable');
             }
             setStatus('gesture.requesting');
+            dispatchGestureState('loading', { loading: true });
             stream = await getCameraStream();
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
                 return false;
             }
             video.srcObject = stream;
+            lastVideoMediaTime = -1;
             try {
                 await video.play();
             } catch (playError) {
                 console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
             }
+            syncCanvasSize();
             setStatus('gesture.loadingModel');
+            dispatchGestureState('loading', { loading: true, streaming: true });
             await loadModel();
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
@@ -682,6 +815,8 @@ function disableGesture(reason = 'user') {
     }
     cancelDetection();
     stopCamera();
+    workerBusy = false;
+    lastVideoMediaTime = -1;
     if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
     resetDisabledState();
     resetTracking();
@@ -696,6 +831,7 @@ const VISIBILITY_RELEASE_MS = 60000;
 function pauseForVisibility() {
     if (!running) return;
     pausedForVisibility = true;
+    workerBusy = false;
     cancelDetection();
     // 清空手势状态，避免 main.js 用过期数据继续驱动相机
     resetDisabledState();
@@ -750,7 +886,7 @@ window.ssgGesture = {
         return running;
     },
     isReady() {
-        return Boolean(gestureRecognizer);
+        return Boolean(gestureRecognizer || gestureWorker);
     }
 };
 

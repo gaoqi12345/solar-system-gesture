@@ -17,7 +17,7 @@ await page.waitForTimeout(9000);
 await page.evaluate(() => window.SSG.camera.focusByName('Earth'));
 await page.waitForTimeout(3500);
 await page.addStyleTag({
-    content: '#gesture-panel, #gesture-help, #controls, #fps, .shortcut-hint { display: none !important; }'
+    content: '#gesture-panel, #gesture-help, #top-right-tools, #controls, #fps, .shortcut-hint { display: none !important; }'
 });
 await page.waitForTimeout(300);
 await page.screenshot({ path: OUTPUT, type: 'png' });

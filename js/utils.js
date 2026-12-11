@@ -1,0 +1,149 @@
+// 纯逻辑辅助函数（不依赖 DOM / Three.js，可直接用于 Node 单元测试）
+
+const SPEED_PRESETS = [-5, -2, -1, -0.5, -0.25, 0.25, 0.5, 1, 2, 5];
+
+function clampNum(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+// 帧率无关指数阻尼系数：保证 30/60/120/144Hz 刷新率下相机与过渡阻尼手感完全一致
+function dampFactor(rate, delta) {
+    var r = Number(rate);
+    var dt = Number(delta);
+    if (!isFinite(r) || !isFinite(dt) || r <= 0 || dt <= 0) return 0;
+    return 1 - Math.exp(-r * dt);
+}
+
+// 构造严格递减的自适应分辨率档位（避免低 DPR 设备“降级”时反向升到 1.5）
+function buildQualityLevels(devicePixelRatio) {
+    var dpr = Number(devicePixelRatio);
+    var initial = clampNum(isFinite(dpr) && dpr > 0 ? dpr : 1, 0.75, 2);
+    var candidates = [initial, 1.5, 1, 0.75];
+    var levels = [];
+    for (var i = 0; i < candidates.length; i++) {
+        var v = candidates[i];
+        if (v > initial) continue;
+        if (levels.length === 0 || v < levels[levels.length - 1] - 0.01) {
+            levels.push(v);
+        }
+        if (levels.length >= 3) break;
+    }
+    return levels;
+}
+
+// 按预置档位步进时间倍速（支持倒放档，越界时返回 null）
+function nextSpeedPreset(current, direction) {
+    if (!direction) return null;
+    var value = Number(current);
+    if (!isFinite(value)) value = 1;
+    var nearestIndex = 0;
+    var bestDiff = Infinity;
+    for (var i = 0; i < SPEED_PRESETS.length; i++) {
+        var diff = Math.abs(SPEED_PRESETS[i] - value);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            nearestIndex = i;
+        }
+    }
+    var nextIndex = direction > 0 ? nearestIndex + 1 : nearestIndex - 1;
+    if (nextIndex < 0 || nextIndex >= SPEED_PRESETS.length) return null;
+    return SPEED_PRESETS[nextIndex];
+}
+
+// 按当前母星显示半径计算卫星轨道半径（单位：母星半径）
+function getMoonOrbitRadius(size, count, index) {
+    var lo = 2.0;
+    var hi = Math.max(lo * 2.0, Math.min(4.6, 50 / size));
+    var t = count === 1 ? 0.65 : index / (count - 1);
+    return lo * Math.pow(hi / lo, t);
+}
+
+// 体积相当于多少个地球（按体积比 (半径/地球半径)³，地球半径 6371 km）
+function formatEarthTimes(radiusKm) {
+    var vol = Math.pow(radiusKm / 6371, 3);
+    if (vol >= 100) return Math.round(vol).toLocaleString('en-US');
+    if (vol >= 1) return vol.toFixed(1);
+    return vol.toFixed(2);
+}
+
+// 格式化卫星公转周期（正确处理逆行卫星的负周期）
+function formatMoonPeriod(periodDays, translate, lang) {
+    var retrograde = periodDays < 0;
+    var absDays = Math.abs(periodDays);
+    var text =
+        absDays < 2
+            ? (absDays * 24).toFixed(1) + ' ' + translate('unit.hours')
+            : absDays + ' ' + translate('unit.days');
+    if (!retrograde) return text;
+    var retroLabel = translate('info.retrograde');
+    return lang === 'zh' ? text + '（' + retroLabel + '）' : text + ' (' + retroLabel + ')';
+}
+
+function simClockToDays(clockMs, simSecondsPerYear) {
+    return (clockMs / 1000 / simSecondsPerYear) * 365.25;
+}
+
+// 组装当前视角与仿真状态的可分享查询参数字符串（仅写入非默认状态，保持链接精简）
+function buildShareQuery(snapshot) {
+    var s = snapshot || {};
+    var parts = [];
+    if (s.cruise === true) {
+        parts.push('cruise=1');
+    } else if (typeof s.focus === 'string' && s.focus) {
+        parts.push('focus=' + encodeURIComponent(s.focus));
+    }
+    if (s.scale === 'real') {
+        parts.push('scale=real');
+    }
+    if (s.paused === true) {
+        parts.push('paused=1');
+    }
+    var sp = Number(s.speed);
+    if (isFinite(sp) && sp !== 0 && Math.abs(sp - 1) > 1e-6) {
+        parts.push('speed_x=' + encodeURIComponent(String(sp)));
+    }
+    if (s.lang === 'en' || s.lang === 'zh') {
+        parts.push('lang=' + s.lang);
+    }
+    return parts.join('&');
+}
+
+// 计算单颗球体天体对太阳圆面的视遮挡可见度（1 = 无遮挡，0 = 全食）
+function computeSunOcclusion(cx, cy, cz, sunRadius, px, py, pz, planetRadius) {
+    var sunDistSq = cx * cx + cy * cy + cz * cz;
+    if (sunDistSq < 1e-6) return 1;
+    var sunDist = Math.sqrt(sunDistSq);
+    var dx = px - cx;
+    var dy = py - cy;
+    var dz = pz - cz;
+    var proj = -(dx * cx + dy * cy + dz * cz) / sunDist;
+    if (proj <= 0.001 || proj >= sunDist) return 1;
+    var cpDistSq = dx * dx + dy * dy + dz * dz;
+    var perpSq = Math.max(0, cpDistSq - proj * proj);
+    var sepAng = Math.sqrt(perpSq) / proj;
+    var sunAng = sunRadius / sunDist;
+    var planetAng = planetRadius / proj;
+    if (sunAng <= 1e-6) return 1;
+    var outer = planetAng + sunAng;
+    if (sepAng >= outer) return 1;
+    var maxCover = Math.min(1, (planetAng * planetAng) / (sunAng * sunAng));
+    var inner = Math.abs(planetAng - sunAng);
+    if (sepAng <= inner) return 1 - maxCover;
+    var t = (outer - sepAng) / Math.max(1e-6, outer - inner);
+    var smooth = t * t * (3 - 2 * t);
+    return 1 - maxCover * smooth;
+}
+
+export {
+    SPEED_PRESETS,
+    clampNum,
+    dampFactor,
+    buildQualityLevels,
+    nextSpeedPreset,
+    getMoonOrbitRadius,
+    formatEarthTimes,
+    formatMoonPeriod,
+    simClockToDays,
+    buildShareQuery,
+    computeSunOcclusion,
+};

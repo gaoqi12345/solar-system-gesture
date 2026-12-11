@@ -1,19 +1,17 @@
 import {state} from './state.js';
 import {SUN_DATA, DEMO_MOONS} from './data.js';
 import {planetDisplayName, refreshPlanetLabels} from './labels.js';
+import {formatEarthTimes, formatMoonPeriod} from './utils.js';
 // ========== 行星信息面板 ==========
 var planetInfoEl = document.getElementById('planet-info');
 var planetInfoNameEl = document.getElementById('planet-info-name');
-// 体积相当于多少个地球（按体积比 (半径/地球半径)³，地球半径 6371 km）
-function formatEarthTimes(radiusKm) {
-    var vol = Math.pow(radiusKm / 6371, 3);
-    if (vol >= 100) return Math.round(vol).toLocaleString();
-    if (vol >= 1) return vol.toFixed(1);
-    return vol.toFixed(2);
-}
-
 var planetInfoDetailsEl = document.getElementById('planet-info-details');
-var planetInfoCloseEl = document.getElementById('planet-info-close');
+
+function syncPlanetInfoBodyClass(visible) {
+    if (document.body && document.body.classList) {
+        document.body.classList.toggle('has-planet-info', !!visible);
+    }
+}
 
 function t(key, vars) {
     return window.SSG_I18N.t(key, vars);
@@ -63,18 +61,21 @@ function showPlanetInfo(data) {
                 info.periodY < 1
                     ? Math.round(info.periodY * 365.25) + ' ' + t('unit.days')
                     : info.periodY + ' ' + t('unit.years');
+            var lang = window.SSG_I18N.getLang();
+            var isZh = lang === 'zh';
             var demoMoons = DEMO_MOONS.filter(function (moon) {
                 return moon.parent === data.name;
             });
             var demoMoonText = demoMoons
                 .map(function (moon) {
-                    return window.SSG_I18N.getLang() === 'zh' ? moon.nameCN : moon.name;
+                    return isZh ? moon.nameCN : moon.name;
                 })
-                .join(window.SSG_I18N.getLang() === 'zh' ? '、' : ', ');
-            var demoMoonNote =
-                window.SSG_I18N.getLang() === 'zh'
-                    ? '（' + t('info.exaggerated') + '）'
-                    : ' (' + t('info.exaggerated') + ')';
+                .join(isZh ? '、' : ', ');
+            var demoMoonNote = isZh
+                ? '（' + t('info.exaggerated') + '）'
+                : ' (' + t('info.exaggerated') + ')';
+            var openParen = isZh ? '（' : ' (';
+            var closeParen = isZh ? '）' : ')';
             planetInfoDetailsEl.innerHTML =
                 t('info.type') +
                 ': ' +
@@ -83,11 +84,13 @@ function showPlanetInfo(data) {
                 t('info.distance') +
                 ': ' +
                 info.distAU +
-                ' AU（' +
+                ' AU' +
+                openParen +
                 (info.distAU * 149597870.7).toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
                 ' ' +
                 t('unit.km') +
-                '）<br>' +
+                closeParen +
+                '<br>' +
                 t('info.period') +
                 ': ' +
                 periodText +
@@ -132,6 +135,7 @@ function showPlanetInfo(data) {
         }
     }
     planetInfoEl.style.display = 'block';
+    syncPlanetInfoBodyClass(true);
 }
 
 function showMoonInfo(moonMeta) {
@@ -140,10 +144,7 @@ function showMoonInfo(moonMeta) {
     var lang = window.SSG_I18N.getLang();
     planetInfoNameEl.textContent = lang === 'zh' ? moonMeta.name : moonMeta.nameEN;
     var parentName = planetDisplayName(moonMeta.parent);
-    var periodText =
-        moonMeta.periodDays < 2
-            ? (moonMeta.periodDays * 24).toFixed(1) + ' ' + t('unit.hours')
-            : moonMeta.periodDays + ' ' + t('unit.days');
+    var periodText = formatMoonPeriod(moonMeta.periodDays, t, lang);
     planetInfoDetailsEl.innerHTML =
         t('info.moonOf', {parent: parentName}) +
         '<br>' +
@@ -161,11 +162,13 @@ function showMoonInfo(moonMeta) {
         ': ' +
         t('info.exaggerated');
     planetInfoEl.style.display = 'block';
+    syncPlanetInfoBodyClass(true);
 }
 
 function hidePlanetInfo() {
     state.infoState = null;
     if (planetInfoEl) planetInfoEl.style.display = 'none';
+    syncPlanetInfoBodyClass(false);
 }
 
 function refreshOpenPanel() {

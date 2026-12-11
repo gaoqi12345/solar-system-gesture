@@ -1,3 +1,5 @@
+import {clampNum} from './utils.js';
+
 // ========== 纹理资源（本地路径）==========
 const TEXTURES = {
     sun: 'textures/2k_sun.jpg',
@@ -82,6 +84,7 @@ const PLANETS = [
     {
         name: 'Uranus',
         texture: TEXTURES.uranus,
+        ring: 'uranus', // 天王星细暗环（随 98° 轴倾角近乎垂直分布）
         size: 10,
         distance: 280,
         period: 84.01,
@@ -113,11 +116,6 @@ const DEMO_MOONS = [
     {parent: 'Saturn', name: 'Titan', nameCN: '土卫六', radiusKm: 2574.7, periodDays: 15.945, color: 0xc98a3a},
     {parent: 'Neptune', name: 'Triton', nameCN: '海卫一', radiusKm: 1353.4, periodDays: -5.877, color: 0xc9b8b0},
 ];
-var DEMO_MOON_NAMES = DEMO_MOONS.reduce(function (result, moon) {
-    if (!result[moon.parent]) result[moon.parent] = [];
-    result[moon.parent].push(moon.nameCN);
-    return result;
-}, {});
 
 // 中文名映射
 const PLANET_NAMES_CN = {
@@ -133,25 +131,16 @@ const PLANET_NAMES_CN = {
 };
 // 行星真实天文数据已合并进 PLANETS[].real（单源）
 
-// 太阳数据（简介 + 关键参数）
+// 太阳数据（文案均由 i18n.js 提供，此处仅保留数值单源）
 var SUN_DATA = {
     name: 'Sun',
-    type: '恒星（黄矮星 / G 型主序星）',
     radiusKm: 696340,
     massKg: '1.989×10³⁰',
-    surfaceTempC: '约 5500',
-    ageY: '约 46 亿年',
-    intro:
-        '太阳是太阳系的中心天体，质量占太阳系总质量的 99.86%，' +
-        '核心进行着氢聚变反应，不断向外辐射光和热，是地球生命赖以生存的能量来源。',
 };
 function numParam(name, def) {
     var raw = new URLSearchParams(window.location.search).get(name);
     var n = raw === null ? NaN : parseFloat(raw);
     return isNaN(n) ? def : n;
-}
-function clampNum(v, lo, hi) {
-    return v < lo ? lo : v > hi ? hi : v;
 }
 // ========== 可复现随机（?seed=123）==========
 // 用于行星/卫星/轨道粒子/星空的初始分布；不传 seed 时退回 Math.random（每次刷新不同）
@@ -200,12 +189,11 @@ function getInitialScaleMode() {
 }
 const SUN_RADIUS = 20;
 const TIME_SCALE = 200;
-const SIM_SECONDS_PER_YEAR = 1000;
+const SIM_SECONDS_PER_YEAR = 60;
 export {
     TEXTURES,
     PLANETS,
     DEMO_MOONS,
-    DEMO_MOON_NAMES,
     PLANET_NAMES_CN,
     SUN_DATA,
     CONFIG,

@@ -1,5 +1,6 @@
 import {state} from './state.js';
 import {SUN_RADIUS, clampNum} from './data.js';
+import {computeSunOcclusion, dampFactor} from './utils.js';
 import {simDelta, dispatchTimeState, updateScaleMix} from './time.js';
 import {updateFocus, updateCruise} from './focus.js';
 import {applyGestureControl, gestureReset} from './gesture-control.js';
@@ -7,18 +8,49 @@ import {hidePlanetInfo} from './panels.js';
 var gestureInfoShown = false;
 // ========== 动画循环 ==========
 var prevTime = performance.now();
-// FPS 统计
+var animFrameId = null;
+var animStarted = false;
+// FPS 统计（使用未截断的真实帧间隔，确保 <10 FPS 时也能准确统计并触发降分辨率）
 var fpsFrameCount = 0;
 var fpsTimer = 0;
 var fpsEl = document.getElementById('fps');
 
+function scheduleNextFrame() {
+    if (animFrameId !== null || (typeof document !== 'undefined' && document.hidden)) return;
+    animFrameId = requestAnimationFrame(renderFrame);
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            if (animFrameId !== null) {
+                cancelAnimationFrame(animFrameId);
+                animFrameId = null;
+            }
+        } else if (animStarted) {
+            prevTime = performance.now();
+            fpsFrameCount = 0;
+            fpsTimer = 0;
+            scheduleNextFrame();
+        }
+    });
+}
+
 function startAnimation() {
-    requestAnimationFrame(startAnimation);
+    if (animStarted) return;
+    animStarted = true;
+    prevTime = performance.now();
+    scheduleNextFrame();
+}
+
+function renderFrame() {
+    animFrameId = null;
+    scheduleNextFrame();
 
     var now = performance.now();
-    var delta = Math.min((now - prevTime) / 1000, 0.1); // 限制 delta 防止 tab 切换后跳变
+    var rawDelta = Math.max(0, (now - prevTime) / 1000);
+    var delta = Math.min(rawDelta, 0.1); // 限制仿真 delta 防止 tab 切换后跳变
     prevTime = now;
-    var time = now * 0.001;
     state.time.clockMs += simDelta(delta) * 1000;
     if (!state.time.paused && now - state.time.dispatchAt >= 500) {
         dispatchTimeState(now);
@@ -27,9 +59,9 @@ function startAnimation() {
     // 行星比例平滑过渡（太阳及其光晕完全不参与）
     updateScaleMix(delta);
 
-    // FPS 统计（每 0.5 秒更新一次显示）
+    // FPS 统计（每 0.5 秒更新一次显示，基于真实帧耗时）
     fpsFrameCount++;
-    fpsTimer += delta;
+    fpsTimer += Math.min(rawDelta, 2.0);
     if (fpsTimer >= 0.5) {
         var fps = Math.round(fpsFrameCount / fpsTimer);
         if (fpsEl) fpsEl.textContent = 'FPS: ' + fps;
@@ -37,7 +69,7 @@ function startAnimation() {
         if (!state.quality.disabled) {
             if (fps < 40) state.quality.lowStreak++;
             else state.quality.lowStreak = 0;
-            if (state.quality.lowStreak >= 6 && state.quality.idx < 2) {
+            if (state.quality.lowStreak >= 6 && state.quality.idx < state.quality.levels.length - 1) {
                 state.quality.idx++;
                 state.renderer.setPixelRatio(state.quality.levels[state.quality.idx]);
                 state.quality.lowStreak = 0;
@@ -88,9 +120,12 @@ function startAnimation() {
             moon.pivot.rotation.y += ((Math.PI * 2) / moon.periodSec) * simDelta(delta);
         });
 
-        // 土星环光照：只更新环中心（世界坐标）uniform，亮度在顶点着色器计算
+        // 土星环光照：更新环中心（世界坐标）与当前行星半径 uniform，片元着色器实时投射土星 3D 本影
         if (item.ringMaterial) {
             item.ringMaterial.uniforms.uRingCenter.value.copy(item.planet.getWorldPosition(state.tmp.ringCenter));
+            if (item.ringMaterial.uniforms.uPlanetRadius) {
+                item.ringMaterial.uniforms.uPlanetRadius.value = item.displaySize;
+            }
         }
 
         // 标签保持恒定屏幕尺寸，并在近距离/远距离淡出，减少视线干扰
@@ -103,16 +138,37 @@ function startAnimation() {
         item.label.visible = labelAlpha > 0.02;
     });
 
-    // 星空缓慢旋转（0.00005/帧 @60fps）
-    if (state.starField) {
-        state.starField.rotation.y += 0.003 * simDelta(delta);
+    // 小行星带双层差速公转（仅旋转两个 InstancedMesh 容器，0 逐实例 CPU 开销）
+    if (state.asteroidBelt) {
+        var beltSim = simDelta(delta);
+        for (var bi = 0; bi < state.asteroidBelt.length; bi++) {
+            state.asteroidBelt[bi].mesh.rotation.y += state.asteroidBelt[bi].radPerSec * beltSim;
+        }
+    }
+    // 远景星空保持独立微弱漂移，不随时间倍速或倒放飞转
+    if (state.starField && !state.time.paused && !state.reducedMotion) {
+        state.starField.rotation.y += 0.0003 * delta;
     }
 
-    // 轨道流动粒子
-    state.orbitDots.forEach(function (od) {
-        od.angle += od.speed * simDelta(delta);
-        od.mesh.position.set(Math.cos(od.angle) * od.distance, 0, Math.sin(od.angle) * od.distance);
-    });
+    // 轨道流动粒子（InstancedMesh 批量更新）
+    if (state.orbitDots.length > 0) {
+        var stepSim = simDelta(delta);
+        for (var oi = 0; oi < state.orbitDots.length; oi++) {
+            var od = state.orbitDots[oi];
+            od.angle += od.speed * stepSim;
+            var ox = Math.cos(od.angle) * od.distance;
+            var oz = Math.sin(od.angle) * od.distance;
+            if (state.orbitDotsMesh) {
+                state.tmp.dotMatrix.makeTranslation(ox, 0, oz);
+                state.orbitDotsMesh.setMatrixAt(oi, state.tmp.dotMatrix);
+            } else if (od.mesh) {
+                od.mesh.position.set(ox, 0, oz);
+            }
+        }
+        if (state.orbitDotsMesh && stepSim !== 0) {
+            state.orbitDotsMesh.instanceMatrix.needsUpdate = true;
+        }
+    }
 
     // 手势状态（提前获取：聚焦平滑与控制器更新都要用）
     var gs = window.gestureState;
@@ -142,8 +198,8 @@ function startAnimation() {
             gestureInfoShown = false;
             hidePlanetInfo();
         }
-        // lerp 平滑（模仿 OrbitControls 阻尼感）
-        var gLerp = Math.min(1, 8 * delta); // ~0.13 at 60fps
+        // 帧率无关指数平滑（60fps 下约 0.125，高刷屏保持同等跟手度）
+        var gLerp = state.reducedMotion ? 1 : dampFactor(8, delta);
         state.camera.position.lerp(state.gesture.targetPos, gLerp);
         state.controls.target.lerp(state.gesture.targetLook, gLerp);
         state.camera.lookAt(state.controls.target);
@@ -166,17 +222,39 @@ function startAnimation() {
         }
     }
 
-    // 更新镜头光晕幽灵光斑（屏幕空间：太阳投影的反向延长线上，lerp 平滑）
+    // 更新镜头光晕幽灵光斑（屏幕空间：太阳投影的反向延长线上，lerp 平滑；含行星日食遮挡消隐）
     if (state.lensFlareSprites.length > 0 && state.sun) {
         var sunNdc = state.tmp.sunNdc.copy(state.sun.position).project(state.camera);
         var inFront = sunNdc.z < 1 && sunNdc.z > -1;
         var edge = Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y));
         var edgeFade = inFront ? clampNum((1.05 - edge) / 0.3, 0, 1) : 0;
+        if (edgeFade > 0.001) {
+            var camPos = state.camera.position;
+            var eclipseVis = 1;
+            for (var pi = 0; pi < state.planets.length; pi++) {
+                var pItem = state.planets[pi];
+                var pPos = pItem.planet.getWorldPosition(state.tmp.ringCenter);
+                var vis = computeSunOcclusion(
+                    camPos.x,
+                    camPos.y,
+                    camPos.z,
+                    SUN_RADIUS,
+                    pPos.x,
+                    pPos.y,
+                    pPos.z,
+                    pItem.displaySize || 10,
+                );
+                if (vis < eclipseVis) eclipseVis = vis;
+                if (eclipseVis <= 0.001) break;
+            }
+            edgeFade *= eclipseVis;
+        }
         for (var fi = 0; fi < state.flareSprites.length; fi++) {
             state.flareSprites[fi].sprite.material.opacity = state.flareSprites[fi].baseOpacity * edgeFade;
         }
         var ghostOffsets = [0.6, 0.4, 0.25];
-        var ghostLerp = 0.12; // 平滑系数（越小越丝滑，越大越跟手）
+        // 帧率无关指数平滑（60fps 下约 0.125，高刷屏保持同等跟手度）
+        var ghostLerp = dampFactor(8, delta);
         for (var gi = 0; gi < state.lensFlareSprites.length; gi++) {
             if (inFront) {
                 var targetX = -sunNdc.x * ghostOffsets[gi];

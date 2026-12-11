@@ -1,6 +1,8 @@
 import {state} from './state.js';
+import {clampNum} from './data.js';
 import {showContextMessage, hideContextMessage} from './assets.js';
-import {resetView, cyclePlanet, toggleCruise} from './focus.js';
+import {resetView, cyclePlanet, toggleCruise, stopCruise} from './focus.js';
+import {stepTimeSpeed} from './time.js';
 // ========== 窗口大小调整 ==========
 function onWindowResize() {
     state.camera.aspect = window.innerWidth / window.innerHeight;
@@ -17,19 +19,7 @@ function onKeyDown(e) {
         window.SSG.time.togglePause();
     } else if (e.key === '[' || e.key === ']') {
         e.preventDefault();
-        var presets = [0.25, 0.5, 1, 2, 5];
-        var idx = 0;
-        var bestDiff = Infinity;
-        for (var pi = 0; pi < presets.length; pi++) {
-            var diff = Math.abs(presets[pi] - state.time.speed);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                idx = pi;
-            }
-        }
-        if (e.key === '[') idx = Math.max(0, idx - 1);
-        else idx = Math.min(presets.length - 1, idx + 1);
-        window.SSG.time.setSpeed(presets[idx]);
+        stepTimeSpeed(e.key === '[' ? -1 : 1);
     } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         window.SSG.camera.resetView();
@@ -46,7 +36,7 @@ function onKeyDown(e) {
     } else if (e.key === 'Escape') {
         e.preventDefault();
         resetView();
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.controlMode === 'orbit') {
         e.preventDefault();
         cyclePlanet(e.key === 'ArrowRight' ? 1 : -1);
     } else if (e.key === 'c' || e.key === 'C') {
@@ -55,16 +45,44 @@ function onKeyDown(e) {
     }
 }
 
+function resetFlyControlsState(fly) {
+    if (!fly) return;
+    fly.status = 0;
+    if (fly.moveState) {
+        for (var key in fly.moveState) {
+            if (Object.prototype.hasOwnProperty.call(fly.moveState, key)) {
+                fly.moveState[key] = 0;
+            }
+        }
+    }
+    if (typeof fly.updateMovementVector === 'function') fly.updateMovementVector();
+    if (typeof fly.updateRotationVector === 'function') fly.updateRotationVector();
+}
+
 // ========== 切换控制模式 ==========
 function toggleControlMode() {
     if (state.controlMode === 'orbit') {
+        stopCruise();
         state.controlMode = 'fly';
         state.controls.enabled = false;
+        resetFlyControlsState(state.flyControls);
+        if (state.flyControls) state.flyControls.enabled = true;
         state.focusTarget = null;
         state.focusRef = null;
+        if (state.focusRing) state.focusRing.visible = false;
     } else {
         state.controlMode = 'orbit';
+        if (state.flyControls) {
+            state.flyControls.enabled = false;
+            resetFlyControlsState(state.flyControls);
+        }
+        var prevDist = state.camera.position.distanceTo(state.controls.target);
+        var targetDist = clampNum(isFinite(prevDist) && prevDist > 10 ? prevDist : 120, 30, 600);
+        state.camera.getWorldDirection(state.tmp.moveDir);
+        state.controls.target.copy(state.camera.position).addScaledVector(state.tmp.moveDir, targetDist);
+        state.camera.up.set(0, 1, 0);
         state.controls.enabled = true;
+        state.controls.update();
     }
 }
 function registerKeyboard() {

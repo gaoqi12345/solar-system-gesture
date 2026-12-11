@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import {getInitialScaleMode} from './data.js';
+import {buildQualityLevels} from './utils.js';
 var reducedMotion = false;
 try {
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 } catch (e) {}
+var initialScaleMode = getInitialScaleMode();
+var initialScaleMix = initialScaleMode === 'real' ? 1 : 0;
 const state = {
     scene: null,
     camera: null,
@@ -14,7 +17,9 @@ const state = {
     starField: null,
     focusRing: null,
     planets: [],
+    asteroidBelt: null,
     orbitDots: [],
+    orbitDotsMesh: null,
     orbitRefs: [],
     sunGlows: [],
     lensFlareSprites: [],
@@ -44,11 +49,11 @@ const state = {
         targetLook: new THREE.Vector3(),
     },
     time: {paused: false, speed: 1, clockMs: 0, dispatchAt: 0},
-    scale: {mode: getInitialScaleMode(), mix: 0, applied: 0},
+    scale: {mode: initialScaleMode, mix: initialScaleMix, applied: initialScaleMix === 0 ? 0 : -1},
     cruise: {enabled: false, elapsed: 0, index: -1},
     capture: null,
     quality: {
-        levels: [Math.min(window.devicePixelRatio || 1, 2), 1.5, 1],
+        levels: buildQualityLevels(window.devicePixelRatio || 1),
         idx: 0,
         lowStreak: 0,
         disabled: new URLSearchParams(window.location.search).get('noadapt') === '1',
@@ -67,6 +72,7 @@ const state = {
         focusPrevLive: new THREE.Vector3(),
         focusMove: new THREE.Vector3(),
         moonScale: new THREE.Vector3(),
+        dotMatrix: new THREE.Matrix4(),
     },
 };
 export { state, getInitialScaleMode };

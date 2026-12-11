@@ -1,6 +1,6 @@
 import {state} from './state.js';
-import {CONFIG, clampNum, SUN_DATA} from './data.js';
-import {findNearestInFront, cyclePlanet, resetView} from './focus.js';
+import {CONFIG, SUN_RADIUS, clampNum, SUN_DATA} from './data.js';
+import {findNearestInFront, showNearestPlanetInfo, cyclePlanet, resetView, getFocusRadius, frameFocusForGesture, dispatchFocusState} from './focus.js';
 import {showPlanetInfo, hidePlanetInfo} from './panels.js';
 import {stepTimeSpeed} from './time.js';
 import {adaptiveMoveSpeed} from '../gesture-core.js';
@@ -26,11 +26,14 @@ function applyGestureControl(gs) {
         now - state.gesture.lastThumbsUp > 1500
     ) {
         resetView();
+        state.gesture.targetLook.set(0, 0, 0);
         state.gesture.lastThumbsUp = now;
     }
 
     if (gs.swipe !== state.gesture.lastSwipe) {
-        cyclePlanet(gs.swipeDir === 'left' ? 1 : -1);
+        if (cyclePlanet(gs.swipeDir === 'left' ? 1 : -1)) {
+            frameFocusForGesture(state.focusRef);
+        }
         state.gesture.lastSwipe = gs.swipe;
     }
     if (gs.dial !== state.gesture.lastDial) {
@@ -46,12 +49,19 @@ function applyGestureControl(gs) {
         var pinchHit = findNearestInFront();
         if (pinchHit && pinchHit.item) {
             state.focusRef = pinchHit.item;
+            frameFocusForGesture(state.focusRef);
             showPlanetInfo(pinchHit.item.data);
+            dispatchFocusState(pinchHit.item.data.name);
         } else if (pinchHit && pinchHit.sun) {
             state.focusRef = {sun: true};
+            frameFocusForGesture(state.focusRef);
             showPlanetInfo(SUN_DATA);
+            dispatchFocusState('Sun');
         } else {
+            state.focusRef = null;
+            state.focusTarget = null;
             hidePlanetInfo();
+            dispatchFocusState(null);
         }
         state.gesture.lastPinchSelect = performance.now();
     }
@@ -69,16 +79,29 @@ function applyGestureControl(gs) {
     var moving = gs.hands === 1 && (gs.gestureType === 'point' || gs.gestureType === 'fist');
     state.gesture.moveHold = moving ? Math.min(2, (state.gesture.moveHold || 0) + sampleDt) : 0;
 
+    function clearFocusLock() {
+        if (state.focusRef) {
+            state.focusRef = null;
+            state.focusTarget = null;
+            dispatchFocusState(null);
+        } else {
+            state.focusTarget = null;
+        }
+    }
+
     if (gs.hands === 1) {
         if (gs.gestureType === 'point') {
-            // 竖食指 → 前进
+            // 竖食指 → 前进（主动移动相机时解除聚焦跟随）
+            clearFocusLock();
             moveForward(sampleDt);
         } else if (gs.gestureType === 'fist') {
             // 握拳 → 后退
+            clearFocusLock();
             moveBackward(sampleDt);
         } else if (gs.gestureType === 'open') {
             // 张开 → 旋转（增量由 gesture.js 计算，边缘死区时忽略）
-            if (!gs.edge) {
+            if (!gs.edge && (gs.deltaX !== 0 || gs.deltaY !== 0)) {
+                clearFocusLock();
                 rotateCamera(gs.deltaX, gs.deltaY);
             }
         } else if (gs.gestureType === 'two') {
@@ -91,7 +114,10 @@ function applyGestureControl(gs) {
     else if (gs.hands === 2) {
         if (state.gesture.prevPinch > 0.05 && gs.pinchDistance > 0.05) {
             var ratio = clampNum(gs.pinchDistance / state.gesture.prevPinch, CONFIG.zoomRatioMin, CONFIG.zoomRatioMax);
-            if (ratio !== 1) zoomCamera(ratio);
+            if (ratio !== 1) {
+                clearFocusLock();
+                zoomCamera(ratio);
+            }
         }
         state.gesture.prevPinch = gs.pinchDistance;
     }
@@ -143,13 +169,18 @@ function moveBackward(dt) {
     moveStep(-1, dt);
 }
 
-// 缩放：改变相机到 target 的距离（写入目标位置）
+// 缩放：改变相机到 target 的距离（写入目标位置，带天体表面防穿模保护）
 function zoomCamera(ratio) {
     if (!isFinite(ratio) || ratio <= 0) return;
     var target = state.gesture.targetLook;
     var offset = state.tmp.offset.copy(state.gesture.targetPos).sub(target);
+    var minRadius = state.focusRef
+        ? Math.max(0.5, getFocusRadius(state.focusRef) * 1.35)
+        : target.lengthSq() < 100
+          ? SUN_RADIUS * 1.25
+          : 6;
     var newRadius = offset.length() / ratio;
-    newRadius = Math.max(1, Math.min(1500, newRadius));
+    newRadius = Math.max(minRadius, Math.min(1500, newRadius));
     offset.normalize().multiplyScalar(newRadius);
     state.gesture.targetPos.copy(target).add(offset);
 }

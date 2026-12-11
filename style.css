@@ -56,6 +56,10 @@ body.has-planet-info #info {
     line-height: 1.6;
 }
 
+#info .touch-only-hint {
+    display: none;
+}
+
 #info .shortcut-hint {
     margin-top: 6px;
     color: #a8c7ff;
@@ -78,7 +82,13 @@ body.has-planet-info #info {
     border-radius: 16px;
     box-shadow: 0 18px 60px rgba(0, 0, 0, 0.48), inset 0 1px rgba(255, 255, 255, 0.08);
     backdrop-filter: blur(18px);
+    transition: opacity 0.26s ease;
     z-index: 1000;
+}
+
+#loading.is-hiding {
+    opacity: 0;
+    pointer-events: none;
 }
 
 .loading-label {
@@ -134,7 +144,8 @@ body.has-planet-info #info {
 }
 
 #controls button,
-#gesture-help button {
+#gesture-help button,
+#planet-nav button {
     border: 1px solid rgba(205, 222, 255, 0.2);
     border-radius: 9px;
     padding: 7px 11px;
@@ -148,14 +159,16 @@ body.has-planet-info #info {
 }
 
 #controls button:hover,
-#gesture-help button:hover {
+#gesture-help button:hover,
+#planet-nav button:hover {
     border-color: rgba(159, 194, 255, 0.55);
     background: rgba(126, 164, 255, 0.18);
     transform: translateY(-1px);
 }
 
 #controls button:focus-visible,
-#gesture-help button:focus-visible {
+#gesture-help button:focus-visible,
+#planet-nav button:focus-visible {
     outline: 2px solid #9cc4ff;
     outline-offset: 2px;
 }
@@ -239,28 +252,73 @@ body.has-planet-info #info {
     flex-shrink: 0;
 }
 
-/* 紧凑手势速查：固定在右上，展开时向左下展开，不遮挡右下摄像头面板。 */
-#gesture-help {
+/* 右上角快捷工具组：星体导航 + 手势速查，弹出层向右对齐向下展开，不遮挡右下摄像头面板。 */
+#top-right-tools {
     position: fixed;
     top: calc(20px + env(safe-area-inset-top, 0px));
     right: calc(20px + env(safe-area-inset-right, 0px));
     z-index: 250;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+#planet-nav,
+#gesture-help {
+    position: relative;
     color: #e8efff;
 }
 
+#planet-nav.is-collapsed #planet-nav-toggle,
 #gesture-help.is-collapsed #gesture-help-toggle {
     padding: 6px 9px;
-    color: rgba(221, 232, 255, 0.78);
+    color: rgba(221, 232, 255, 0.82);
     background: rgba(18, 26, 52, 0.72);
     backdrop-filter: blur(12px);
 }
 
+.planet-nav-list {
+    position: absolute;
+    top: calc(100% + 7px);
+    right: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(64px, 1fr));
+    gap: 6px;
+    width: 236px;
+    padding: 10px;
+    border: 1px solid rgba(177, 207, 255, 0.2);
+    border-radius: 13px;
+    background: rgba(18, 24, 48, 0.9);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+    backdrop-filter: blur(15px);
+}
+
+.planet-nav-list[hidden],
+.gesture-help-list[hidden] {
+    display: none;
+}
+
+.planet-nav-list button {
+    padding: 6px 8px;
+    font-size: 11px;
+    text-align: center;
+}
+
+.planet-nav-list button.is-active {
+    border-color: rgba(130, 210, 255, 0.72);
+    color: #dff5ff;
+    background: rgba(82, 168, 235, 0.24);
+    box-shadow: 0 0 12px rgba(90, 180, 255, 0.16);
+}
+
 .gesture-help-list {
+    position: absolute;
+    top: calc(100% + 7px);
+    right: 0;
     display: grid;
     grid-template-columns: repeat(2, minmax(90px, 1fr));
     gap: 7px 13px;
     width: 280px;
-    margin-top: 7px;
     padding: 12px;
     border: 1px solid rgba(177, 207, 255, 0.2);
     border-radius: 13px;
@@ -304,11 +362,16 @@ body.has-planet-info #info {
 }
 
 @media (max-width: 768px) {
+    #top-right-tools {
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+    }
+
     #info {
-        top: 10px;
-        left: 10px;
-        max-width: min(330px, calc(100vw - 20px));
-        padding: 10px 12px;
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        max-width: min(260px, calc(100vw - 122px));
+        padding: 9px 11px;
         border-radius: 9px;
     }
 
@@ -321,8 +384,13 @@ body.has-planet-info #info {
         font-size: 10px;
     }
 
+    #info .desktop-only-hint,
     #info .shortcut-hint {
         display: none;
+    }
+
+    #info .touch-only-hint {
+        display: block;
     }
 
     #controls {
@@ -366,10 +434,10 @@ body.has-planet-info #info {
     }
 
     #planet-info {
-        top: 72px;
-        left: 10px;
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        left: calc(10px + env(safe-area-inset-left, 0px));
         min-width: 0;
-        max-width: calc(100vw - 20px);
+        max-width: calc(100vw - 122px);
         padding: 10px 12px;
     }
 }
@@ -437,6 +505,32 @@ body.has-planet-info #info {
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
 }
 
+#gesture-panel.is-idle {
+    display: none;
+}
+
+#gesture-panel:not(.has-stream) {
+    width: auto;
+    max-width: min(260px, calc(100vw - 24px));
+    border: 1px solid rgba(177, 207, 255, 0.24);
+    border-radius: 10px;
+    background: rgba(16, 23, 46, 0.86);
+    backdrop-filter: blur(12px);
+}
+
+#gesture-panel:not(.has-stream) #gesture-video,
+#gesture-panel:not(.has-stream) #gesture-canvas,
+#gesture-panel:not(.has-stream) #gesture-hud {
+    display: none;
+}
+
+#gesture-panel:not(.has-stream) #gesture-status {
+    position: static;
+    padding: 7px 11px;
+    background: transparent;
+    color: rgba(235, 242, 255, 0.92);
+}
+
 #gesture-video {
     width: 100%;
     height: auto;
@@ -449,7 +543,7 @@ body.has-planet-info #info {
     top: 0;
     left: 0;
     width: 100%;
-    height: auto;
+    height: 100%;
     pointer-events: none;
     transform: scaleX(-1); /* 与视频镜像保持一致 */
 }
@@ -592,10 +686,10 @@ body.has-planet-info #info {
     }
 }
 
-/* 行星信息面板 */
+/* 行星信息面板（打开时 #info 自动淡出，直接对齐顶部安全区消除空白） */
 #planet-info {
     position: fixed;
-    top: calc(90px + env(safe-area-inset-top, 0px));
+    top: calc(20px + env(safe-area-inset-top, 0px));
     left: calc(20px + env(safe-area-inset-left, 0px));
     min-width: 200px;
     color: #fff;
@@ -637,12 +731,21 @@ body.has-planet-info #info {
 
 /* 触屏优先留出可靠热区；390px 宽度下控制条仍由首行主控与次行档位组成。 */
 @media (pointer: coarse) {
+    #info .desktop-only-hint {
+        display: none;
+    }
+
+    #info .touch-only-hint {
+        display: block;
+    }
+
     #controls {
         gap: 7px;
     }
 
     #controls button,
     #gesture-help-toggle,
+    #planet-nav button,
     #planet-info-close {
         min-height: 40px;
     }
@@ -662,10 +765,18 @@ body.has-planet-info #info {
 /* 触屏浏览器会在点按后保留 :hover；关闭这层反馈，保留明确的选中状态。 */
 @media (hover: none) {
     #controls button:hover,
-    #gesture-help button:hover {
+    #gesture-help button:hover,
+    #planet-nav button:hover {
         border-color: rgba(205, 222, 255, 0.2);
         background: rgba(255, 255, 255, 0.075);
         transform: none;
+    }
+
+    .planet-nav-list button.is-active:hover {
+        border-color: rgba(130, 210, 255, 0.72);
+        color: #dff5ff;
+        background: rgba(82, 168, 235, 0.24);
+        box-shadow: 0 0 12px rgba(90, 180, 255, 0.16);
     }
 
     #controls button.is-active:hover {

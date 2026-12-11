@@ -47,14 +47,14 @@ const browser = await launchBrowser();
     await close();
 }
 
-// 加载中（延迟两个纹理，捕获进度条中间态）
+// 加载中（延迟两个纹理，捕获进度条中间态；兼容 512/1k WebP 与 2k JPEG）
 {
     const { context, page, close } = await openPage(browser);
-    await context.route('**/textures/2k_neptune.jpg', async (route) => {
+    await context.route('**/textures/**/*neptune*', async (route) => {
         await new Promise((resolve) => setTimeout(resolve, 9000));
         route.continue();
     });
-    await context.route('**/textures/2k_uranus.jpg', async (route) => {
+    await context.route('**/textures/**/*uranus*', async (route) => {
         await new Promise((resolve) => setTimeout(resolve, 5000));
         route.continue();
     });

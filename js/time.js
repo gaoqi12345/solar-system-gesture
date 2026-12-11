@@ -1,12 +1,13 @@
 import {state} from './state.js';
-import {PLANETS, TIME_SCALE, SIM_SECONDS_PER_YEAR, clampNum} from './data.js';
-import {getMoonOrbitRadius} from './planets.js';
+import {PLANETS, SIM_SECONDS_PER_YEAR, clampNum} from './data.js';
+import {getMoonOrbitRadius, nextSpeedPreset, simClockToDays, dampFactor} from './utils.js';
+import {updateAsteroidBeltScale} from './asteroids.js';
 function simDelta(delta) {
     return state.time.paused ? 0 : delta * state.time.speed;
 }
 
 function getSimDays() {
-    return (state.time.clockMs / 1000 / SIM_SECONDS_PER_YEAR) * 365.25;
+    return simClockToDays(state.time.clockMs, SIM_SECONDS_PER_YEAR);
 }
 
 function dispatchTimeState(now) {
@@ -24,22 +25,9 @@ function dispatchTimeState(now) {
 
 // 时间倍速按预置档位步进（包含倒放档）
 function stepTimeSpeed(direction) {
-    if (direction === 0) return;
-    var presets = [-5, -2, -1, -0.25, 0.25, 0.5, 1, 2, 5];
-    var apiState = window.SSG.time.getState();
-    var current = apiState.speed;
-    var nearestIndex = 0;
-    var bestDiff = Infinity;
-    for (var i = 0; i < presets.length; i++) {
-        var diff = Math.abs(presets[i] - current);
-        if (diff < bestDiff) {
-            bestDiff = diff;
-            nearestIndex = i;
-        }
-    }
-    var nextIndex = direction > 0 ? nearestIndex + 1 : nearestIndex - 1;
-    if (nextIndex < 0 || nextIndex >= presets.length) return;
-    window.SSG.time.setSpeed(presets[nextIndex]);
+    var next = nextSpeedPreset(state.time.speed, direction);
+    if (next === null) return;
+    setSpeed(next);
 }
 function dispatchScaleState() {
     window.dispatchEvent(
@@ -65,6 +53,8 @@ function setScaleMode(mode) {
 // （示意档 320 → 真实档约 384，比例 1.2；手势模式下同步调整手势目标位置）
 function adjustCameraForScale(mode) {
     if (!state.camera || !state.controls || state.planets.length === 0) return;
+    // 聚焦特定天体时由 updateFocus 按新半径自动平滑调整视距，避免全景缩放与之反向拉扯
+    if (state.focusRef) return;
     var outerStylized = 0;
     var outerReal = 0;
     state.planets.forEach(function (item) {
@@ -83,7 +73,7 @@ function adjustCameraForScale(mode) {
 function updateScaleMix(delta) {
     var target = state.scale.mode === 'real' ? 1 : 0;
     if (state.scale.mix !== target) {
-        state.scale.mix += (target - state.scale.mix) * Math.min(1, 3 * delta);
+        state.scale.mix += (target - state.scale.mix) * (state.reducedMotion ? 1 : dampFactor(3.5, delta));
         if (Math.abs(state.scale.mix - target) < 0.0001) state.scale.mix = target;
     }
     if (state.scale.mix === state.scale.applied) return;
@@ -92,15 +82,27 @@ function updateScaleMix(delta) {
         var size = item.stylizedSize + (item.realSize - item.stylizedSize) * state.scale.mix;
         var dist = item.stylizedDistance + (item.realDistance - item.stylizedDistance) * state.scale.mix;
         item.displaySize = size;
+        if (typeof item.stylizedOrbitRadPerSec === 'number' && typeof item.realOrbitRadPerSec === 'number') {
+            item.orbitRadPerSec =
+                item.stylizedOrbitRadPerSec +
+                (item.realOrbitRadPerSec - item.stylizedOrbitRadPerSec) * state.scale.mix;
+        }
+        if (item.ringMaterial && item.ringMaterial.uniforms && item.ringMaterial.uniforms.uPlanetRadius) {
+            item.ringMaterial.uniforms.uPlanetRadius.value = size;
+        }
+        if (item.tiltGroup) {
+            item.tiltGroup.position.x = dist;
+        } else {
+            item.planet.position.x = dist;
+        }
         item.planet.scale.setScalar(size);
-        item.planet.position.x = dist;
         if (item.clouds) {
             item.clouds.scale.setScalar(size);
-            item.clouds.position.x = dist;
+            if (!item.tiltGroup) item.clouds.position.x = dist;
         }
         if (item.atmosphere) {
             item.atmosphere.scale.setScalar(size);
-            item.atmosphere.position.x = dist;
+            if (!item.tiltGroup) item.atmosphere.position.x = dist;
         }
         // 轨道半径需随母星显示尺寸重算；ratio、周期和颜色保持不变
         item.moons.forEach(function (moon, moonIndex) {
@@ -117,16 +119,28 @@ function updateScaleMix(delta) {
 
         var orbit = state.orbitRefs[item.index];
         if (orbit) {
-            var orbitScale = dist / PLANETS[item.index].distance;
-            orbit.base.scale.setScalar(orbitScale);
-            orbit.line.scale.setScalar(orbitScale);
+            if (orbit.base) {
+                orbit.base.scale.setScalar(dist / PLANETS[item.index].distance);
+            }
+            orbit.line.scale.setScalar(dist);
             var dotInfo = state.orbitDots[item.index];
             if (dotInfo) {
                 dotInfo.distance = dist;
-                dotInfo.mesh.position.set(Math.cos(dotInfo.angle) * dist, 0, Math.sin(dotInfo.angle) * dist);
+                var dx = Math.cos(dotInfo.angle) * dist;
+                var dz = Math.sin(dotInfo.angle) * dist;
+                if (state.orbitDotsMesh) {
+                    state.tmp.dotMatrix.makeTranslation(dx, 0, dz);
+                    state.orbitDotsMesh.setMatrixAt(item.index, state.tmp.dotMatrix);
+                } else if (dotInfo.mesh) {
+                    dotInfo.mesh.position.set(dx, 0, dz);
+                }
             }
         }
     });
+    if (state.orbitDotsMesh) {
+        state.orbitDotsMesh.instanceMatrix.needsUpdate = true;
+    }
+    updateAsteroidBeltScale(state.scale.mix);
     state.scale.applied = state.scale.mix;
 }
 function setSpeed(mult) {

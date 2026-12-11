@@ -22,6 +22,7 @@
             'info.title': '太阳系',
             'info.orbit': '浏览模式：左键旋转 | 滚轮前进/后退 | 右键平移 | 点击行星聚焦 | 双击回到太阳',
             'info.fly': '按 F 切换自由飞行模式：W/S 前进后退 | A/D 平移 | 拖拽旋转',
+            'info.touch': '触屏：单指旋转 | 双指缩放·平移 | 点击天体聚焦 | 双击回到太阳',
             'info.gestures': '手势：食指前进 | 握拳后退 | 张开旋转 | 比V信息 | 双手缩放·旋转调速 | 👍重置 | 滑动切换行星',
             'info.shortcuts': '空格 暂停/继续 | [ ] 减速/加速 | X 倒放 | R 回到太阳 | G 手势开关',
             'info.scale': '比例：<b>示意</b> / <b>真实</b>（控制条切换）',
@@ -39,11 +40,29 @@
             'controls.cruiseTitle': '自动巡航：每 10 秒切换行星并缓慢环绕（C）',
             'controls.screenshot': '截图',
             'controls.screenshotTitle': '保存当前画面为 PNG',
+            'controls.share': '分享',
+            'controls.shareTitle': '复制当前视角与状态链接',
+            'controls.shareCopied': '✓ 已复制',
             'controls.fullscreen': '全屏',
             'controls.fullscreenTitle': '切换全屏',
+            'controls.barAria': '场景控制',
+            'controls.speedAria': '时间速度',
+            'controls.scaleAria': '行星比例',
             'controls.lang': 'EN',
             'controls.langTitle': '切换语言 / Switch language',
-            'date.title': '模拟日期（1× 时 1000 秒 = 1 地球年）',
+            'date.title': '模拟日期（1× 时 60 秒 = 1 地球年）',
+
+            'nav.toggle': '🪐 星体导航',
+            'nav.aria': '快速跳转到太阳或行星',
+            'planet.Sun': '太阳',
+            'planet.Mercury': '水星',
+            'planet.Venus': '金星',
+            'planet.Earth': '地球',
+            'planet.Mars': '火星',
+            'planet.Jupiter': '木星',
+            'planet.Saturn': '土星',
+            'planet.Uranus': '天王星',
+            'planet.Neptune': '海王星',
 
             'help.toggle': '手势速查',
             'help.forward': '前进',
@@ -69,6 +88,7 @@
             'hud.reset': '重置视图',
             'hud.recognizing': '识别中',
             'hud.confidence': '手势置信度',
+            'hud.aria': '当前手势与置信度',
 
             'gesture.loading': '手势：加载中...',
             'gesture.noHands': '未检测到手',
@@ -108,13 +128,13 @@
             'info.moonOf': '卫星（{parent}）',
             'info.note': '备注',
             'info.exaggerated': '尺寸与轨道已放大以便观察',
+            'info.retrograde': '逆行',
             'info.demoMoons': '演示卫星',
             'unit.days': '天',
             'unit.years': '地球年',
             'unit.hours': '小时',
             'unit.km': 'km',
             'unit.kg': 'kg',
-            'misc.about': '约',
             'type.rocky': '岩石行星',
             'type.gas': '气态巨行星',
             'type.ice': '冰巨行星',
@@ -142,6 +162,7 @@
             'info.title': 'Solar System',
             'info.orbit': 'Orbit mode: drag to rotate · scroll to zoom · right-drag to pan · click a planet to focus · double-click to return to the Sun',
             'info.fly': 'Press F for free flight: W/S forward/back · A/D strafe · drag to look',
+            'info.touch': 'Touch: 1-finger orbit · 2-finger zoom/pan · tap body to focus · double-tap for Sun',
             'info.gestures': 'Gestures: index = forward · fist = back · open palm = rotate · V = info · two hands = zoom + dial time · 👍 = reset · swipe = cycle planets',
             'info.shortcuts': 'Space pause · [ ] speed · X reverse · R reset · G gestures',
             'info.scale': 'Scale: <b>Schematic</b> / <b>Real</b> (switch in the control bar)',
@@ -159,11 +180,29 @@
             'controls.cruiseTitle': 'Auto cruise: switch planets every 10 s with a slow orbit (C)',
             'controls.screenshot': 'Snapshot',
             'controls.screenshotTitle': 'Save the current view as PNG',
+            'controls.share': 'Share',
+            'controls.shareTitle': 'Copy link to current view and state',
+            'controls.shareCopied': '✓ Copied',
             'controls.fullscreen': 'Fullscreen',
             'controls.fullscreenTitle': 'Toggle fullscreen',
+            'controls.barAria': 'Scene controls',
+            'controls.speedAria': 'Time speed',
+            'controls.scaleAria': 'Planet scale',
             'controls.lang': '中文',
             'controls.langTitle': 'Switch language / 切换语言',
-            'date.title': 'Simulated date (1×: 1000 s = 1 Earth year)',
+            'date.title': 'Simulated date (1×: 60 s = 1 Earth year)',
+
+            'nav.toggle': '🪐 Planets',
+            'nav.aria': 'Quick jump to Sun or planets',
+            'planet.Sun': 'Sun',
+            'planet.Mercury': 'Mercury',
+            'planet.Venus': 'Venus',
+            'planet.Earth': 'Earth',
+            'planet.Mars': 'Mars',
+            'planet.Jupiter': 'Jupiter',
+            'planet.Saturn': 'Saturn',
+            'planet.Uranus': 'Uranus',
+            'planet.Neptune': 'Neptune',
 
             'help.toggle': 'Gesture guide',
             'help.forward': 'Forward',
@@ -189,6 +228,7 @@
             'hud.reset': 'Reset view',
             'hud.recognizing': 'Recognizing',
             'hud.confidence': 'Gesture confidence',
+            'hud.aria': 'Current gesture and confidence',
 
             'gesture.loading': 'Gesture: loading...',
             'gesture.noHands': 'No hands detected',
@@ -228,13 +268,13 @@
             'info.moonOf': 'Moon of {parent}',
             'info.note': 'Note',
             'info.exaggerated': 'Size and orbit are exaggerated for visibility',
+            'info.retrograde': 'retrograde',
             'info.demoMoons': 'Demo moons',
             'unit.days': 'days',
             'unit.years': 'Earth years',
             'unit.hours': 'h',
             'unit.km': 'km',
             'unit.kg': 'kg',
-            'misc.about': 'about',
             'type.rocky': 'Rocky planet',
             'type.gas': 'Gas giant',
             'type.ice': 'Ice giant',
@@ -304,6 +344,12 @@
         for (var k = 0; k < titleNodes.length; k++) {
             titleNodes[k].setAttribute('title', t(titleNodes[k].getAttribute('data-i18n-title')));
         }
+        var ariaNodes = document.querySelectorAll('[data-i18n-aria-label]');
+        for (var m = 0; m < ariaNodes.length; m++) {
+            ariaNodes[m].setAttribute('aria-label', t(ariaNodes[m].getAttribute('data-i18n-aria-label')));
+        }
+        var metaDesc = document.querySelector('meta[name="description"]');
+        if (metaDesc) metaDesc.setAttribute('content', t('app.description'));
         document.documentElement.lang = current === 'zh' ? 'zh-CN' : 'en';
     }
 

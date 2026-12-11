@@ -1,7 +1,22 @@
 import {state} from './state.js';
 import {setSpeed, togglePause, setPaused, toggleReverse, getSimDays, setScaleMode} from './time.js';
-import {focusByName, resetView, setCruise, toggleCruise, stopCruise, isCruising} from './focus.js';
+import {focusByName, getFocusedName, resetView, setCruise, toggleCruise, stopCruise, isCruising} from './focus.js';
 import {TEXTURE_TIER} from './assets.js';
+import {buildShareQuery} from './utils.js';
+
+function getShareUrl() {
+    var base = window.location.origin + window.location.pathname;
+    var lang = window.SSG_I18N && typeof window.SSG_I18N.getLang === 'function' ? window.SSG_I18N.getLang() : null;
+    var query = buildShareQuery({
+        focus: getFocusedName(),
+        cruise: isCruising(),
+        scale: state.scale.mode,
+        paused: state.time.paused,
+        speed: state.time.speed,
+        lang: lang === 'en' ? 'en' : null,
+    });
+    return query ? base + '?' + query : base;
+}
 
 // 截图：请求在下一帧 render 后读取画布（见 animate.js）
 function captureFrame() {
@@ -29,9 +44,10 @@ function installApi() {
                 return {paused: state.time.paused, speed: state.time.speed, simDays: getSimDays()};
             },
         },
-        camera: {focusByName: focusByName, resetView: resetView},
+        camera: {focusByName: focusByName, getFocusedName: getFocusedName, resetView: resetView},
         cruise: {enable: function () { return setCruise(true); }, disable: stopCruise, toggle: toggleCruise, isEnabled: isCruising},
         capture: captureFrame,
+        getShareUrl: getShareUrl,
         fullscreen: {
             isSupported: function () { return !!document.fullscreenEnabled; },
             isActive: function () { return !!document.fullscreenElement; },

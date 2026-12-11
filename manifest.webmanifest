@@ -1,0 +1,23 @@
+{
+  "name": "太阳系手势控制 · Solar System",
+  "short_name": "太阳系",
+  "description": "基于 Three.js 与 MediaPipe 手部识别的交互式 3D 太阳系体验，支持手势与键鼠双重控制。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/preview.png",
+      "sizes": "1600x1000",
+      "type": "image/png"
+    }
+  ]
+}

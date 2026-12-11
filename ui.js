@@ -32,8 +32,10 @@
         }
     }
 
-    function blurButton(button) {
+    function blurButton(button, event) {
         if (!button || typeof button.blur !== 'function') return;
+        // 键盘激活（detail === 0）保留焦点以支持无障碍导航；指针点击后失焦防止空格键同时触发按钮与暂停快捷键
+        if (event && typeof event.detail === 'number' && event.detail === 0) return;
         try { button.blur(); } catch (error) { /* no-op */ }
     }
 
@@ -67,6 +69,7 @@
     var gestureButton = get('gesture-toggle');
     var cruiseButton = get('cruise-toggle');
     var screenshotButton = get('screenshot-toggle');
+    var shareButton = get('share-toggle');
     var fullscreenButton = get('fullscreen-toggle');
     var langButton = get('lang-toggle');
     var controls = get('controls');
@@ -76,6 +79,12 @@
     var help = get('gesture-help');
     var helpToggle = get('gesture-help-toggle');
     var helpList = get('gesture-help-list');
+    var topRightTools = get('top-right-tools');
+    var planetNav = get('planet-nav');
+    var planetNavToggle = get('planet-nav-toggle');
+    var planetNavList = get('planet-nav-list');
+    var gesturePanel = get('gesture-panel');
+    var gestureVideo = get('gesture-video');
     var gestureHud = get('gesture-hud');
     var gestureHudIcon = get('gesture-hud-icon');
     var gestureHudLabel = get('gesture-hud-label');
@@ -83,10 +92,13 @@
     var gestureHudConfFill = get('gesture-hud-conf-fill');
     var gestureHudConfText = get('gesture-hud-conf-text');
     var gestureStatus = get('gesture-status');
-    var planetInfo = get('planet-info');
     var lastTimeState = null;
     var lastGestureEnabled = false;
+    var lastGestureReason = 'init';
+    var lastGestureLoading = false;
     var loadingState = null;
+    var hudTimer = null;
+    var lastHudSnapshot = null;
 
     function setGestureStatusVisibility(hidden) {
         if (!gestureStatus || !gestureStatus.style) return;
@@ -94,16 +106,17 @@
         if (gestureStatus.style.display !== display) gestureStatus.style.display = display;
     }
 
-    function updatePlanetInfoLayer() {
-        try {
-            if (!planetInfo || !document || !document.body || !document.body.classList) return;
-            var visible = planetInfo.style.display !== 'none';
-            var hasLayer = document.body.classList.contains('has-planet-info');
-            if (visible && !hasLayer) document.body.classList.add('has-planet-info');
-            else if (!visible && hasLayer) document.body.classList.remove('has-planet-info');
-        } catch (error) {
-            // A partial DOM must not interrupt the HUD polling loop.
-        }
+    function syncGesturePanelAppearance(detail) {
+        if (!gesturePanel || !gesturePanel.classList) return;
+        var hasStream = Boolean(
+            (detail && detail.streaming) ||
+            (gestureVideo && gestureVideo.srcObject)
+        );
+        var isIdle = !lastGestureEnabled && !lastGestureLoading && lastGestureReason !== 'error' && !debugMode;
+        if (hasStream) gesturePanel.classList.add('has-stream');
+        else gesturePanel.classList.remove('has-stream');
+        if (isIdle) gesturePanel.classList.add('is-idle');
+        else gesturePanel.classList.remove('is-idle');
     }
 
     function useCompactTwoHandLabel() {
@@ -117,7 +130,7 @@
 
     function updateGestureHud() {
         try {
-            updatePlanetInfoLayer();
+            syncGesturePanelAppearance(null);
             if (!gestureHud || !gestureHudIcon || !gestureHudLabel || !gestureHudConfFill) {
                 setGestureStatusVisibility(false);
                 return;
@@ -187,16 +200,23 @@
                 confidence = isFinite(rawConfidence) ? Math.max(0, Math.min(1, rawConfidence)) : 0;
             }
 
+            var confPercent = confidence > 0 ? Math.round(confidence * 100) : 0;
+            var confTitle = translate('hud.confidence', '手势置信度');
+            var hideStatus = actualGesture && !debugMode;
+            var snapshot = icon + '|' + label + '|' + confPercent + '|' + (dim ? 1 : 0) + '|' + (hideStatus ? 1 : 0) + '|' + confTitle;
+            if (snapshot === lastHudSnapshot) return;
+            lastHudSnapshot = snapshot;
+
             gestureHudIcon.textContent = icon;
             gestureHudLabel.textContent = label;
             gestureHudConfFill.style.width = (confidence * 100) + '%';
             if (gestureHudConfText) {
-                gestureHudConfText.textContent = confidence > 0 ? Math.round(confidence * 100) + '%' : '--';
+                gestureHudConfText.textContent = confPercent > 0 ? confPercent + '%' : '--';
             }
             if (gestureHudConf) {
-                gestureHudConf.setAttribute('title', translate('hud.confidence', '手势置信度'));
+                gestureHudConf.setAttribute('title', confTitle);
             }
-            setGestureStatusVisibility(actualGesture && !debugMode);
+            setGestureStatusVisibility(hideStatus);
             if (gestureHud.classList) {
                 if (dim) gestureHud.classList.add('is-dim');
                 else gestureHud.classList.remove('is-dim');
@@ -303,7 +323,7 @@
     });
 
     on(pauseButton, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : pauseButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : pauseButton, event);
         var time = getTimeApi();
         if (!time || typeof time.togglePause !== 'function') return;
         try {
@@ -317,7 +337,7 @@
         try {
             if (time && typeof time.toggleReverse === 'function') time.toggleReverse();
         } catch (error) { /* no-op */ }
-        blurButton(event && event.currentTarget ? event.currentTarget : reverseButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : reverseButton, event);
     });
 
     function getCurrentSpeed(time) {
@@ -335,12 +355,15 @@
         for (var i = 0; i < speedButtons.length; i++) {
             on(speedButtons[i], 'click', function (event) {
                 var button = event && event.currentTarget ? event.currentTarget : null;
-                blurButton(button);
+                blurButton(button, event);
                 var time = getTimeApi();
                 if (!time || typeof time.setSpeed !== 'function' || !button) return;
                 var speed = Number(button.getAttribute('data-speed'));
                 if (!isFinite(speed)) return;
-                try { time.setSpeed(speed); } catch (error) { /* no-op */ }
+                // 倒放模式下切换倍速保持当前方向，不静默取消倒放
+                var currentSpeed = getCurrentSpeed(time);
+                var signedSpeed = isFinite(currentSpeed) && currentSpeed < 0 ? -Math.abs(speed) : Math.abs(speed);
+                try { time.setSpeed(signedSpeed); } catch (error) { /* no-op */ }
             });
         }
     }
@@ -350,7 +373,7 @@
         for (var scaleIndex = 0; scaleIndex < scaleButtons.length; scaleIndex++) {
             on(scaleButtons[scaleIndex], 'click', function (event) {
                 var button = event && event.currentTarget ? event.currentTarget : null;
-                blurButton(button);
+                blurButton(button, event);
                 if (!button) return;
                 var mode = button.getAttribute('data-scale');
                 if (mode !== 'stylized' && mode !== 'real') return;
@@ -365,26 +388,43 @@
         try { return window.ssgGesture || null; } catch (error) { return null; }
     }
 
+    function syncHudPolling() {
+        var shouldPoll = lastGestureEnabled && !(document && document.hidden);
+        if (shouldPoll && hudTimer === null) {
+            try {
+                hudTimer = window.setInterval(updateGestureHud, 100);
+            } catch (error) { /* no-op */ }
+        } else if (!shouldPoll && hudTimer !== null) {
+            try { window.clearInterval(hudTimer); } catch (error) { /* no-op */ }
+            hudTimer = null;
+        }
+    }
+
     function updateGestureState(detail) {
         if (!detail || typeof detail !== 'object') return;
         var enabled = detail.enabled === true;
         lastGestureEnabled = enabled;
+        if (typeof detail.reason === 'string') lastGestureReason = detail.reason;
+        lastGestureLoading = detail.loading === true;
+        syncGesturePanelAppearance(detail);
+        syncHudPolling();
+        updateGestureHud();
         if (!gestureButton) return;
         gestureButton.textContent = enabled
             ? translate('controls.gestureOff', '关闭手势')
             : translate('controls.gestureOn', '启用手势');
         gestureButton.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         // A URL opt-out is not a lock: the user can explicitly enable it.
-        gestureButton.disabled = false;
+        gestureButton.disabled = lastGestureLoading;
     }
 
     function updateGestureAvailability() {
         var api = getGestureApi();
         if (!gestureButton) return;
-        gestureButton.disabled = !(api && (typeof api.enable === 'function' || typeof api.disable === 'function'));
-        if (api && typeof api.isEnabled === 'function') {
+        gestureButton.disabled = lastGestureLoading || !(api && (typeof api.enable === 'function' || typeof api.disable === 'function'));
+        if (!lastGestureLoading && api && typeof api.isEnabled === 'function') {
             try {
-                updateGestureState({ enabled: api.isEnabled() === true });
+                updateGestureState({ enabled: api.isEnabled() === true, reason: lastGestureReason });
             } catch (error) { /* no-op */ }
         }
     }
@@ -442,7 +482,7 @@
     });
 
     on(gestureButton, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : gestureButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : gestureButton, event);
         var api = getGestureApi();
         if (!api) return;
         var enabled = false;
@@ -472,7 +512,7 @@
     });
 
     on(cruiseButton, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : cruiseButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : cruiseButton, event);
         var enabled = false;
         try {
             enabled = window.SSG && window.SSG.cruise && typeof window.SSG.cruise.toggle === 'function'
@@ -486,13 +526,68 @@
         updateCruiseState(event && event.detail && event.detail.enabled);
     });
 
+    var shareFeedbackTimer = null;
+
+    function copyTextToClipboard(text) {
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () {
+                return fallbackCopyText(text);
+            });
+        }
+        return Promise.resolve(fallbackCopyText(text));
+    }
+
+    function fallbackCopyText(text) {
+        try {
+            var area = document.createElement('textarea');
+            area.value = text;
+            area.setAttribute('readonly', 'readonly');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            area.style.pointerEvents = 'none';
+            document.body.appendChild(area);
+            area.select();
+            var ok = document.execCommand('copy');
+            area.remove();
+            return Boolean(ok);
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function shareCurrentView() {
+        var url =
+            window.SSG && typeof window.SSG.getShareUrl === 'function'
+                ? window.SSG.getShareUrl()
+                : window.location.href;
+        copyTextToClipboard(url).then(function (copied) {
+            if (!copied || !shareButton) return;
+            if (shareFeedbackTimer !== null) {
+                clearTimeout(shareFeedbackTimer);
+                shareFeedbackTimer = null;
+            }
+            shareButton.textContent = translate('controls.shareCopied', '✓ 已复制');
+            if (shareButton.classList) shareButton.classList.add('is-active');
+            shareFeedbackTimer = window.setTimeout(function () {
+                shareFeedbackTimer = null;
+                if (shareButton.classList) shareButton.classList.remove('is-active');
+                shareButton.textContent = translate('controls.share', '分享');
+            }, 1600);
+        });
+    }
+
     on(screenshotButton, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : screenshotButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : screenshotButton, event);
         takeScreenshot();
     });
 
+    on(shareButton, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : shareButton, event);
+        shareCurrentView();
+    });
+
     on(fullscreenButton, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : fullscreenButton);
+        blurButton(event && event.currentTarget ? event.currentTarget : fullscreenButton, event);
         if (window.SSG && window.SSG.fullscreen && typeof window.SSG.fullscreen.toggle === 'function') {
             window.SSG.fullscreen.toggle().then(updateFullscreenState, updateFullscreenState);
         }
@@ -503,6 +598,7 @@
     on(window, 'ssg-load-progress', function (event) {
         var detail = event && event.detail;
         if (!detail || !loadingBar || !loadingText) return;
+        if (loading && loading.dataset && loading.dataset.message === '1') return;
         var loaded = Number(detail.loaded);
         var total = Number(detail.total);
         if (!isFinite(loaded) || !isFinite(total) || total <= 0) return;
@@ -513,34 +609,124 @@
             loaded: loaded,
             total: total
         });
-        if (loading) loading.style.display = 'block';
+        if (loading) {
+            if (loading.classList) loading.classList.remove('is-hiding');
+            loading.style.display = 'block';
+        }
     });
 
     on(window, 'ssg-load-done', function () {
         loadingState = { done: true };
+        if (loading && loading.dataset && loading.dataset.message === '1') return;
         if (loadingBar) loadingBar.style.width = '100%';
         if (loadingText) loadingText.textContent = translate('loading.done', '完成');
         if (loading) {
-            loading.style.display = 'block';
-            // 留出一小段确认反馈，再交还完整画面。
+            // 平滑淡出，消除先 none 再 block 的闪烁
             try {
                 window.setTimeout(function () {
-                    try { loading.style.display = 'none'; } catch (error) { /* no-op */ }
-                }, 650);
+                    try {
+                        if (!loading.dataset || loading.dataset.message !== '1') {
+                            if (loading.classList) loading.classList.add('is-hiding');
+                        }
+                    } catch (error) { /* no-op */ }
+                }, 140);
+                window.setTimeout(function () {
+                    try {
+                        if (!loading.dataset || loading.dataset.message !== '1') {
+                            loading.style.display = 'none';
+                            if (loading.classList) loading.classList.remove('is-hiding');
+                        }
+                    } catch (error) { /* no-op */ }
+                }, 420);
             } catch (error) { /* no-op */ }
         }
     });
 
-    on(helpToggle, 'click', function (event) {
-        blurButton(event && event.currentTarget ? event.currentTarget : helpToggle);
-        if (!helpToggle || !helpList) return;
-        var expanded = helpToggle.getAttribute('aria-expanded') === 'true';
-        helpToggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
-        helpList.hidden = expanded;
-        if (help) {
-            if (expanded) help.classList.add('is-collapsed');
-            else help.classList.remove('is-collapsed');
+    function setPopoverOpen(container, toggle, list, open) {
+        if (!toggle || !list) return;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        list.hidden = !open;
+        if (container && container.classList) {
+            if (open) container.classList.remove('is-collapsed');
+            else container.classList.add('is-collapsed');
         }
+    }
+
+    on(helpToggle, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : helpToggle, event);
+        if (!helpToggle || !helpList) return;
+        var nextOpen = helpToggle.getAttribute('aria-expanded') !== 'true';
+        if (nextOpen) setPopoverOpen(planetNav, planetNavToggle, planetNavList, false);
+        setPopoverOpen(help, helpToggle, helpList, nextOpen);
+    });
+
+    on(planetNavToggle, 'click', function (event) {
+        blurButton(event && event.currentTarget ? event.currentTarget : planetNavToggle, event);
+        if (!planetNavToggle || !planetNavList) return;
+        var nextOpen = planetNavToggle.getAttribute('aria-expanded') !== 'true';
+        if (nextOpen) setPopoverOpen(help, helpToggle, helpList, false);
+        setPopoverOpen(planetNav, planetNavToggle, planetNavList, nextOpen);
+    });
+
+    function updateFocusedNavTarget(targetName) {
+        if (!planetNavList || typeof planetNavList.querySelectorAll !== 'function') return;
+        var navButtons = planetNavList.querySelectorAll('button[data-target]');
+        for (var i = 0; i < navButtons.length; i++) {
+            var btn = navButtons[i];
+            var active = Boolean(targetName) && btn.getAttribute('data-target') === targetName;
+            if (active) {
+                btn.classList.add('is-active');
+                btn.setAttribute('aria-current', 'true');
+            } else {
+                btn.classList.remove('is-active');
+                btn.removeAttribute('aria-current');
+            }
+        }
+    }
+
+    function closeAllPopovers() {
+        setPopoverOpen(planetNav, planetNavToggle, planetNavList, false);
+        setPopoverOpen(help, helpToggle, helpList, false);
+    }
+
+    on(document, 'pointerdown', function (event) {
+        var target = event && event.target;
+        if (!target || !topRightTools || typeof topRightTools.contains !== 'function') return;
+        if (!topRightTools.contains(target)) {
+            closeAllPopovers();
+        }
+    });
+
+    on(window, 'keydown', function (event) {
+        if (event && event.key === 'Escape') {
+            closeAllPopovers();
+        }
+    });
+
+    if (planetNavList && typeof planetNavList.querySelectorAll === 'function') {
+        var navButtons = planetNavList.querySelectorAll('button[data-target]');
+        for (var navIdx = 0; navIdx < navButtons.length; navIdx++) {
+            on(navButtons[navIdx], 'click', function (event) {
+                var button = event && event.currentTarget ? event.currentTarget : null;
+                blurButton(button, event);
+                if (!button) return;
+                var target = button.getAttribute('data-target');
+                if (!target) return;
+                if (window.SSG && window.SSG.cruise && typeof window.SSG.cruise.disable === 'function') {
+                    window.SSG.cruise.disable();
+                }
+                if (window.SSG && window.SSG.camera && typeof window.SSG.camera.focusByName === 'function') {
+                    window.SSG.camera.focusByName(target);
+                }
+                if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
+                    setPopoverOpen(planetNav, planetNavToggle, planetNavList, false);
+                }
+            });
+        }
+    }
+
+    on(window, 'ssg-focus-state', function (event) {
+        updateFocusedNavTarget(event && event.detail ? event.detail.name : null);
     });
 
     function updateLanguageButton() {
@@ -562,7 +748,16 @@
         }
         updateGestureState({ enabled: lastGestureEnabled });
         updateLanguageButton();
-        if (loading && loading.style.display !== 'none' && loadingState && loadingText) {
+        if (shareButton && shareFeedbackTimer !== null) {
+            shareButton.textContent = translate('controls.shareCopied', '✓ 已复制');
+        }
+        if (
+            loading &&
+            loading.style.display !== 'none' &&
+            (!loading.dataset || loading.dataset.message !== '1') &&
+            loadingState &&
+            loadingText
+        ) {
             loadingText.textContent = loadingState.done
                 ? translate('loading.done', '完成')
                 : translate('loading.progress', '加载资源 {loaded}/{total}…', loadingState);
@@ -578,11 +773,16 @@
                 i18n.setLang(i18n.otherLang());
             }
         } catch (error) { /* no-op */ }
-        blurButton(button);
+        blurButton(button, event);
     });
 
     on(window, 'ssg-lang-state', function () {
         refreshLanguageState();
+    });
+
+    on(document, 'visibilitychange', function () {
+        syncHudPolling();
+        if (!document.hidden) updateGestureHud();
     });
 
     readInitialTimeState();
@@ -593,7 +793,16 @@
     updateGestureAvailability();
     updateLanguageButton();
     updateGestureHud();
+    syncHudPolling();
+
+    // 注册 PWA Service Worker（支持 ?nosw=1 跳过，避免影响特殊调试环境）
     try {
-        window.setInterval(updateGestureHud, 100);
+        var swOptOut = new URLSearchParams(window.location.search).get('nosw') === '1';
+        var proto = window.location && window.location.protocol;
+        if (!swOptOut && (proto === 'http:' || proto === 'https:') && navigator && 'serviceWorker' in navigator) {
+            on(window, 'load', function () {
+                navigator.serviceWorker.register('./sw.js').catch(function () { /* 忽略受限环境注册失败 */ });
+            });
+        }
     } catch (error) { /* no-op */ }
 }());

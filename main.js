@@ -8,22 +8,21 @@ import {CONFIG} from './js/data.js';
 import {createSun, createLensFlare} from './js/sun.js';
 import {createPlanets} from './js/planets.js';
 import {createOrbits} from './js/orbits.js';
+import {createAsteroidBelt} from './js/asteroids.js';
 import {createStarField} from './js/stars.js';
 import {createFocusRing} from './js/focus-ring.js';
 import {addLights} from './js/lights.js';
 import {registerKeyboard, registerResize, registerContextLoss} from './js/input.js';
-import {registerPointerHandlers} from './js/focus.js';
-import {dispatchTimeState, dispatchScaleState} from './js/time.js';
+import {registerPointerHandlers, dispatchFocusState} from './js/focus.js';
+import {dispatchTimeState, dispatchScaleState, updateScaleMix, adjustCameraForScale} from './js/time.js';
+import {showContextMessage, scheduleLoadingFallback} from './js/assets.js';
 import {startAnimation} from './js/animate.js';
 import {installApi} from './js/api.js';
 function t(key, vars) {
     return window.SSG_I18N && typeof window.SSG_I18N.t === 'function' ? window.SSG_I18N.t(key, vars) : key;
 }
 function showFatal(message) {
-    var loading = document.getElementById('loading');
-    if (!loading) return;
-    loading.style.display = 'block';
-    loading.textContent = message;
+    showContextMessage(message);
 }
 // three.js r165 只支持 WebGL 2；提前探测，给出中英双语友好提示而不是抛异常
 function supportsWebGL2() {
@@ -38,13 +37,18 @@ function supportsWebGL2() {
         return false;
     }
 }
-// ?focus=Earth&paused=1：可分享的初始视角
+// ?focus=Earth&paused=1&speed=2：可分享的初始视角
 function applyUrlState() {
     var params = new URLSearchParams(window.location.search);
     var focus = params.get('focus');
     if (focus && window.SSG && window.SSG.camera) {
         var name = focus.charAt(0).toUpperCase() + focus.slice(1).toLowerCase();
         window.SSG.camera.focusByName(name);
+    }
+    var speedRaw = params.get('speed_x');
+    if (speedRaw !== null && window.SSG && window.SSG.time) {
+        var sp = parseFloat(speedRaw);
+        if (isFinite(sp) && sp !== 0) window.SSG.time.setSpeed(sp);
     }
     if (params.get('paused') === '1') window.SSG.time.setPaused(true);
     if (params.get('cruise') === '1') window.SSG.cruise.enable();
@@ -68,7 +72,7 @@ function init() {
         state.controls = new OrbitControls(state.camera, state.renderer.domElement);
         state.controls.enableDamping = true;
         state.controls.dampingFactor = 0.05;
-        state.controls.minDistance = 0;
+        state.controls.minDistance = 6;
         state.controls.maxDistance = 1500;
         state.controls.update();
         state.flyControls = new FlyControls(state.camera, state.renderer.domElement);
@@ -76,6 +80,7 @@ function init() {
         state.flyControls.rollSpeed = 0.2;
         state.flyControls.dragToLook = true;
         state.flyControls.autoForward = false;
+        state.flyControls.enabled = false;
         state.raycaster = new THREE.Raycaster();
         state.mouse = new THREE.Vector2();
         registerKeyboard();
@@ -86,16 +91,21 @@ function init() {
         createPlanets();
         createOrbits();
         createStarField();
+        createAsteroidBelt();
         createFocusRing();
         registerResize();
         state.controls.addEventListener('start', function () {
+            var hadFocus = Boolean(state.focusRef);
             state.focusRef = null;
             state.focusTarget = null;
+            if (hadFocus) dispatchFocusState(null);
         });
-        setTimeout(function () {
-            var loading = document.getElementById('loading');
-            if (loading) loading.style.display = 'none';
-        }, 10000);
+        scheduleLoadingFallback(10000);
+        // 初始为真实比例时，首帧前即对齐行星尺寸、轨道与相机取景距离
+        if (state.scale.mode === 'real') {
+            updateScaleMix(0);
+            adjustCameraForScale('real');
+        }
         installApi();
         applyUrlState();
         dispatchTimeState();

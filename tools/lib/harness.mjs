@@ -5,37 +5,54 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+let cachedChromium = null;
 async function loadChromium() {
+    if (cachedChromium) return cachedChromium;
     try {
-        return (await import('playwright-core')).chromium;
+        cachedChromium = (await import('playwright-core')).chromium;
     } catch {
-        return (await import('playwright')).chromium;
+        cachedChromium = (await import('playwright')).chromium;
     }
+    return cachedChromium;
 }
-export const chromium = await loadChromium();
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const MIME = {
     '.html': 'text/html; charset=utf-8',
-    '.js': 'text/javascript',
-    '.mjs': 'text/javascript',
-    '.css': 'text/css',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
     '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
     '.png': 'image/png',
+    '.webp': 'image/webp',
     '.svg': 'image/svg+xml',
     '.wasm': 'application/wasm',
     '.task': 'application/octet-stream',
-    '.json': 'application/json'
+    '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 
 // 启动一个只读静态服务器（默认随机端口），用于本地冒烟测试与开发预览
 export async function startServer(root = ROOT, { port = 0 } = {}) {
+    const resolvedRoot = path.resolve(root);
     const server = http.createServer((req, res) => {
-        const pathname = new URL(req.url, 'http://localhost').pathname;
-        const target = pathname === '/'
-            ? path.join(root, 'index.html')
-            : path.join(root, decodeURIComponent(pathname));
+        let pathname;
+        try {
+            pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+        } catch {
+            res.writeHead(400);
+            res.end('400');
+            return;
+        }
+        const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+        const target = path.resolve(resolvedRoot, rel);
+        if (target !== resolvedRoot && !target.startsWith(resolvedRoot + path.sep)) {
+            res.writeHead(403);
+            res.end('403');
+            return;
+        }
         fs.readFile(target, (err, data) => {
             if (err) {
                 res.writeHead(404);
@@ -58,6 +75,7 @@ export async function startServer(root = ROOT, { port = 0 } = {}) {
 // 启动无头浏览器：默认使用系统 Chrome，可用 SSG_CHANNEL=chromium 切换到 Chromium
 // 假摄像头 + 软件 WebGL：不会访问真实摄像头，也不需要 GPU
 export async function launchBrowser() {
+    const chromium = await loadChromium();
     return chromium.launch({
         channel: process.env.SSG_CHANNEL || 'chrome',
         headless: true,
@@ -82,7 +100,7 @@ export async function openPage(browser, { viewport = { width: 1280, height: 720 
             if (!localStorage.getItem('ssg-lang')) localStorage.setItem('ssg-lang', 'zh');
         } catch (error) { /* 忽略 */ }
         window.__ssgEvents = [];
-        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state', 'ssg-lang-state'];
+        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state', 'ssg-lang-state', 'ssg-cruise-state', 'ssg-focus-state'];
         for (const name of names) {
             window.addEventListener(name, (event) => window.__ssgEvents.push({ type: name, detail: event.detail }));
         }
