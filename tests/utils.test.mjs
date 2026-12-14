@@ -4,6 +4,7 @@ import {
     SPEED_PRESETS,
     clampNum,
     dampFactor,
+    resolveTextureTier,
     buildQualityLevels,
     nextSpeedPreset,
     getMoonOrbitRadius,
@@ -43,6 +44,16 @@ test('buildShareQuery produces minimal canonical deep-link parameters', () => {
         buildShareQuery({ focus: 'Earth', cruise: true, scale: 'stylized', paused: false, speed: 1 }),
         'cruise=1',
     );
+});
+
+test('resolveTextureTier picks 512 WebP on mobile/iOS without falling back to 2k JPEG', () => {
+    assert.equal(resolveTextureTier({ coarse: true, memory: 8 }), '512');
+    assert.equal(resolveTextureTier({ coarse: false, narrowTouch: true, memory: 8 }), '512');
+    assert.equal(resolveTextureTier({ coarse: false, memory: 2 }), '512');
+    assert.equal(resolveTextureTier({ coarse: false, memory: 8 }), '1k');
+    assert.equal(resolveTextureTier({ override: '2k', coarse: true, memory: 2 }), '2k');
+    assert.equal(resolveTextureTier({ override: '1k', coarse: true }), '1k');
+    assert.equal(resolveTextureTier({ override: 'invalid', coarse: false, memory: 8 }), '1k');
 });
 
 test('buildQualityLevels is strictly decreasing and never upgrades DPR', () => {

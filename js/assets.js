@@ -1,28 +1,22 @@
 import * as THREE from 'three';
 import {state} from './state.js';
+import {resolveTextureTier} from './utils.js';
 // ========== 纹理 LOD ==========
 // 档位：512（移动端/低内存）、1K（默认）、2K（?tex=2k 高细节）。
 // 512/1K 为 WebP，1K 全量约 0.57MB、512 约 0.17MB；2K 保留原始 JPEG（5.7MB，按需）。
+// Three.js r165 要求 WebGL 2，对应浏览器（含 iOS/Safari 15+、微信 WKWebView）均原生支持 WebP 解码；
+// 若极个别环境解码失败，loadTexture 内的 onError 会自动回退 2K JPEG。
 const texParams = new URLSearchParams(location.search);
-const WEBP_SUPPORTED = (() => {
-    try {
-        return document.createElement('canvas').toDataURL('image/webp').indexOf('data:image/webp') === 0;
-    } catch (error) {
-        return false;
-    }
-})();
 function pickTextureTier() {
-    const override = texParams.get('tex');
-    let tier = null;
-    if (override === '512' || override === '1k' || override === '2k') tier = override;
-    if (!tier) {
-        const coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
-        const memory = navigator.deviceMemory || 8;
-        tier = coarse || memory <= 2 ? '512' : '1k';
-    }
-    // 不支持 WebP 的旧浏览器回退到 2K JPEG（仍有 2K 原始图可用）
-    if (tier !== '2k' && !WEBP_SUPPORTED) tier = '2k';
-    return tier;
+    const coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
+    const narrowTouch = ('ontouchstart' in window || navigator.maxTouchPoints > 0) && window.innerWidth <= 900;
+    const memory = navigator.deviceMemory || 8;
+    return resolveTextureTier({
+        override: texParams.get('tex'),
+        coarse: coarse,
+        narrowTouch: narrowTouch,
+        memory: memory,
+    });
 }
 const TEXTURE_TIER = pickTextureTier();
 // textures/2k_sun.jpg -> textures/1k/sun.webp（或 textures/512/sun.webp）

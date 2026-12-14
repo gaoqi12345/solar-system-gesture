@@ -14,6 +14,15 @@ function dampFactor(rate, delta) {
     return 1 - Math.exp(-r * dt);
 }
 
+// 按设备特性决定默认纹理档位：移动端/低内存优先 512 WebP，桌面默认 1K WebP，支持 URL 显式覆盖。
+// 注意：不可用 canvas.toDataURL('image/webp') 探测 WebP（iOS/Safari 支持 WebP 解码但不支持 Canvas 编码，会导致误退 2K JPEG）。
+function resolveTextureTier(opts) {
+    var o = opts || {};
+    if (o.override === '512' || o.override === '1k' || o.override === '2k') return o.override;
+    var memory = Number(o.memory);
+    var lowMem = isFinite(memory) && memory > 0 && memory <= 2;
+    return o.coarse || o.narrowTouch || lowMem ? '512' : '1k';
+}
 // 构造严格递减的自适应分辨率档位（避免低 DPR 设备“降级”时反向升到 1.5）
 function buildQualityLevels(devicePixelRatio) {
     var dpr = Number(devicePixelRatio);
@@ -138,6 +147,7 @@ export {
     SPEED_PRESETS,
     clampNum,
     dampFactor,
+    resolveTextureTier,
     buildQualityLevels,
     nextSpeedPreset,
     getMoonOrbitRadius,
