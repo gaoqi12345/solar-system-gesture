@@ -14,22 +14,22 @@ const allowWorker =
     typeof createImageBitmap === 'function' &&
     typeof OffscreenCanvas !== 'undefined';
 const debugMode = params.get('debug') === '1';
-const intervalMs = positiveNumber(params.get('interval'), 24);
-const minCutOff = positiveNumber(params.get('mincutoff'), 1.6);
-const beta = nonNegativeNumber(params.get('beta'), 0.08);
+const intervalMs = positiveNumber(params.get('interval'), 36);
+const minCutOff = positiveNumber(params.get('mincutoff'), 0.6);
+const beta = nonNegativeNumber(params.get('beta'), 2.0);
 const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.9);
 const resolution = parseResolution(params.get('res') || '640x480');
 
-const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 50) : null;
+const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 75) : null;
 const holds = holdOverride === null
     ? {
-        default: 50,
-        fist: 40,
-        open: 40,
-        point: 50,
-        two: 80,
-        thumbsUp: 130,
-        unknown: 45
+        default: 75,
+        fist: 75,
+        open: 75,
+        point: 75,
+        two: 130,
+        thumbsUp: 180,
+        unknown: 55
     }
     : {
         default: holdOverride,
@@ -118,18 +118,24 @@ let pendingHandsCount = 0;
 let previousPalm = null;
 let previousHands = 0;
 let noHandSince = null;
-const NO_HAND_GRACE_MS = 180; // 短暂丢手宽容窗口：避免快速移动/光影闪断清空滤波与状态
+const NO_HAND_GRACE_MS = 120; // 短暂丢手宽容窗口：过滤运动模糊单帧断连，撤手 120ms 干脆停下
+const MICRO_DEADZONE = 0.0015; // 归一化微死区：彻底消除静止悬空时的呼吸微抖
 
-const palmXFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
-const palmYFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
-const pinchFilter = new Core.OneEuroFilter({ freq: 30, minCutOff: Math.max(1.2, minCutOff * 0.8), beta: Math.min(beta, 0.04) });
+const palmXFilter = new Core.OneEuroFilter({ freq: 28, minCutOff, beta });
+const palmYFilter = new Core.OneEuroFilter({ freq: 28, minCutOff, beta });
+const pinchFilter = new Core.OneEuroFilter({ freq: 28, minCutOff: 0.8, beta: 0.4 });
 const curlTracker = new Core.CurlTracker();
 const typeStabilizer = new Core.TypeStabilizer(holds);
 const pairMatcher = new Core.PairMatcher();
 const dialDetector = new Core.DialDetector();
-const categoryGate = new Core.CategoryGate({ enter: 0.45, exit: 0.30, unknownTolerance: 2 });
-const autoRangeX = new Core.AutoRange();
-const autoRangeY = new Core.AutoRange();
+const categoryGate = new Core.CategoryGate({
+    enter: 0.5,
+    exit: 0.35,
+    unknownTolerance: 2,
+    enterByType: { two: 0.62, thumbsUp: 0.62 }
+});
+const autoRangeX = new Core.AutoRange({ maxAmp: 1.6, minMove: 0.005 });
+const autoRangeY = new Core.AutoRange({ maxAmp: 1.6, minMove: 0.005 });
 let prevEdge = false;
 
 function setStatus(key, vars) {
@@ -414,8 +420,13 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         }
         const category = best && best.categoryName ? best.categoryName : 'None';
         const score = best ? Number(best.score) || 0 : 0;
-        // 官方模型优先 + 几何弯曲分类器混合兜底（解决手腕侧倾/弱光下模型输出 None）
-        const hybrid = Core.hybridClassify(lm, curls, category, score, 0.45);
+        // 官方模型优先 + 几何弯曲分类器混合兜底（仅当手部存在置信度 >= 0.75 时兜底连续操控手势）
+        const handConf = handConfidence(handedness, 0);
+        const hybrid = Core.hybridClassify(lm, curls, category, score, {
+            fallbackThreshold: 0.5,
+            handPresence: handConf,
+            minHandPresence: 0.75
+        });
         const type = categoryGate.update(hybrid.type, hybrid.score);
         st.confidence = hybrid.score;
         st.modelCategory = hybrid.source === 'geo' ? `geo:${hybrid.type}` : category;
@@ -441,11 +452,13 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
     const filteredX = palmXFilter.filter(rawX, nowMs);
     const filteredY = palmYFilter.filter(rawY, nowMs);
     const filteredPinch = count === 2 ? pinchFilter.filter(rawPinchDistance, nowMs) : 0;
-    // 活动范围自适应：按用户实际摆动幅度放大/缩小增量，避免"灵敏度因人而异"
+    // 活动范围自适应：仅在有效移动时更新样本窗口，避免静止停手后窗口坍缩把噪点放大
     const ampX = autoRangeX.update(filteredX);
     const ampY = autoRangeY.update(filteredY);
-    const rawDeltaX = previousHands === count && previousPalm ? filteredX - previousPalm.x : 0;
-    const rawDeltaY = previousHands === count && previousPalm ? filteredY - previousPalm.y : 0;
+    let rawDeltaX = previousHands === count && previousPalm ? filteredX - previousPalm.x : 0;
+    let rawDeltaY = previousHands === count && previousPalm ? filteredY - previousPalm.y : 0;
+    if (Math.abs(rawDeltaX) < MICRO_DEADZONE) rawDeltaX = 0;
+    if (Math.abs(rawDeltaY) < MICRO_DEADZONE) rawDeltaY = 0;
     st.palmX = filteredX;
     st.palmY = filteredY;
     st.pinchDistance = filteredPinch;
@@ -636,11 +649,11 @@ async function createGestureRecognizer(vision, GestureRecognizer) {
         baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.5,
+        minHandDetectionConfidence: 0.55,
         minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.45,
-        // 阈值放低到 0.3，把候选交给 CategoryGate 做 0.45/0.30 滞回与混合兜底
-        cannedGesturesClassifierOptions: { scoreThreshold: 0.3 }
+        minTrackingConfidence: 0.38,
+        // 阈值放低到 0.35，由 CategoryGate 分级执行 0.50（连续）/ 0.62（离散）滞回
+        cannedGesturesClassifierOptions: { scoreThreshold: 0.35 }
     });
     if (forceCpu) return GestureRecognizer.createFromOptions(vision, options('CPU'));
     try {

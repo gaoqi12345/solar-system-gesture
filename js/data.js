@@ -164,7 +164,7 @@ function createRandom(seed) {
 }
 var random = createRandom(RANDOM_SEED);
 var CONFIG = {
-    rotSens: numParam('sens', 4.2), // 握拳拖拽旋转灵敏度
+    rotSens: numParam('sens', 3.8), // 握拳拖拽旋转灵敏度（配合归一化 beta=2.0 标定）
     moveSpeed: numParam('speed', 45), // 前进速度（单位/秒）
     zoomRatioMin: 0.84, // 每个检测样本的缩放比下限（防跳变同时保持跟手）
     zoomRatioMax: 1.18, // 每个检测样本的缩放比上限

@@ -16,10 +16,10 @@ async function initRecognizer(forceCpu) {
         baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.5,
+        minHandDetectionConfidence: 0.55,
         minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.45,
-        cannedGesturesClassifierOptions: { scoreThreshold: 0.3 },
+        minTrackingConfidence: 0.38,
+        cannedGesturesClassifierOptions: { scoreThreshold: 0.35 },
     });
 
     if (forceCpu || typeof OffscreenCanvas === 'undefined') {

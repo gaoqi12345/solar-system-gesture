@@ -345,13 +345,14 @@ export function mapModelGesture(categoryName) {
     return MODEL_GESTURE_MAP[categoryName] || 'unknown';
 }
 
-// 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter；
+// 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter（支持按手势覆盖 enterByType）；
 // unknownTolerance > 0 时容忍短暂 1~2 帧 None 抖动，避免手势过程中瞬间掉帧重置
 export class CategoryGate {
-    constructor({ enter = 0.6, exit = 0.45, unknownTolerance = 0 } = {}) {
+    constructor({ enter = 0.6, exit = 0.45, unknownTolerance = 0, enterByType = null } = {}) {
         this.enter = enter;
         this.exit = exit;
         this.unknownTolerance = Math.max(0, Number(unknownTolerance) || 0);
+        this.enterByType = enterByType && typeof enterByType === 'object' ? { ...enterByType } : {};
         this.current = 'unknown';
         this.score = 0;
         this.unknownStreak = 0;
@@ -374,8 +375,9 @@ export class CategoryGate {
         this.unknownStreak = 0;
         if (type === this.current) {
             if (value < this.exit) this.current = 'unknown';
-        } else if (value >= this.enter) {
-            this.current = type;
+        } else {
+            const needed = Number.isFinite(this.enterByType[type]) ? this.enterByType[type] : this.enter;
+            if (value >= needed) this.current = type;
         }
         this.score = value;
         return this.current;
@@ -388,39 +390,57 @@ export class CategoryGate {
     }
 }
 
-// 混合手势分类：优先采用官方模型类别，当模型返回 None 或置信度偏低（如手指倾斜）时
-// 用 21 关键点几何手指弯曲分类器兜底，大幅提升侧倾/弱光下的召回率（不触发易与握拳冲突的 pinch）
-export function hybridClassify(lm, curls, categoryName, score, fallbackThreshold = 0.45) {
+const DEFAULT_GEO_FALLBACKS = new Set(['fist', 'open', 'point']);
+
+// 混合手势分类：优先采用官方模型类别；当手部存在置信度充足（>= minHandPresence）且模型返回 None/低分时，
+// 仅对连续操控手势（fist / open / point）启用几何弯曲兜底，防止暗光或半程动作误触发离散切星/重置
+export function hybridClassify(lm, curls, categoryName, score, options = {}) {
+    const opts = typeof options === 'number' ? { fallbackThreshold: options } : (options || {});
+    const fallbackThreshold = Number.isFinite(opts.fallbackThreshold) ? opts.fallbackThreshold : 0.5;
+    const handPresence = Number.isFinite(opts.handPresence) ? opts.handPresence : 1;
+    const minHandPresence = Number.isFinite(opts.minHandPresence) ? opts.minHandPresence : 0.75;
+    const allowed = opts.allowedFallbacks ? new Set(opts.allowedFallbacks) : DEFAULT_GEO_FALLBACKS;
+
     const modelType = mapModelGesture(categoryName);
     const modelScore = Number.isFinite(score) ? score : 0;
     if (modelType !== 'unknown' && modelScore >= fallbackThreshold) {
         return { type: modelType, score: modelScore, source: 'model' };
     }
-    const geoType = classifyGesture(lm, curls, false);
-    if (geoType !== 'unknown') {
-        return { type: geoType, score: Math.max(modelScore, 0.56), source: 'geo' };
+    if (handPresence >= minHandPresence) {
+        const geoType = classifyGesture(lm, curls, false);
+        if (geoType !== 'unknown' && allowed.has(geoType)) {
+            return { type: geoType, score: Math.max(modelScore, 0.56), source: 'geo' };
+        }
     }
     return { type: modelType, score: modelScore, source: 'model' };
 }
 
 // ========== 自适应辅助 ==========
 // 掌心活动范围自适应：滑动窗口的 5%~95% 分位估计用户实际摆动幅度，
-// 输出增量放大系数（窄范围放大、大范围缩小），避免"灵敏度因人而异"
+// 输出增量放大系数（窄范围放大、大范围缩小）；minMove > 0 时忽略静止帧，防止停手后窗口坍缩放大抖动
 export class AutoRange {
-    constructor({ size = 60, minSpan = 0.2, refSpan = 0.5, minAmp = 0.5, maxAmp = 2.5, warmup = 15 } = {}) {
+    constructor({ size = 60, minSpan = 0.2, refSpan = 0.5, minAmp = 0.5, maxAmp = 2.5, warmup = 15, minMove = 0 } = {}) {
         this.size = size;
         this.minSpan = minSpan;
         this.refSpan = refSpan;
         this.minAmp = minAmp;
         this.maxAmp = maxAmp;
         this.warmup = warmup;
+        this.minMove = Math.max(0, Number(minMove) || 0);
         this.reset();
     }
 
     update(x) {
         if (Number.isFinite(x)) {
-            this.samples.push(x);
-            if (this.samples.length > this.size) this.samples.shift();
+            const movedEnough =
+                this.lastSample === null ||
+                this.minMove === 0 ||
+                Math.abs(x - this.lastSample) >= this.minMove;
+            if (movedEnough) {
+                this.lastSample = x;
+                this.samples.push(x);
+                if (this.samples.length > this.size) this.samples.shift();
+            }
         }
         if (this.samples.length < this.warmup) {
             this.amp = 1;
@@ -436,6 +456,7 @@ export class AutoRange {
     reset() {
         this.samples = [];
         this.amp = 1;
+        this.lastSample = null;
     }
 }
 

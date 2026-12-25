@@ -193,16 +193,25 @@ test('CategoryGate uses enter/exit hysteresis', () => {
 });
 
 test('CategoryGate tolerates brief unknown jitter frames when unknownTolerance is set', () => {
-    const gate = new CategoryGate({ enter: 0.45, exit: 0.30, unknownTolerance: 2 });
-    assert.equal(gate.update('fist', 0.6), 'fist');
+    const gate = new CategoryGate({
+        enter: 0.5,
+        exit: 0.35,
+        unknownTolerance: 2,
+        enterByType: { two: 0.62, thumbsUp: 0.62 }
+    });
+    assert.equal(gate.update('fist', 0.52), 'fist');
     // 1~2 frames of brief None/unknown jitter should NOT drop the active fist drag
     assert.equal(gate.update('unknown', 0), 'fist');
     assert.equal(gate.update('unknown', 0), 'fist');
     // 3rd consecutive unknown clears cleanly
     assert.equal(gate.update('unknown', 0), 'unknown');
+
+    // Discrete gestures require higher enterByType threshold (0.62)
+    assert.equal(gate.update('two', 0.55), 'unknown');
+    assert.equal(gate.update('two', 0.64), 'two');
 });
 
-test('hybridClassify falls back to geometric curls when model returns None or low confidence', () => {
+test('hybridClassify falls back to geometric curls only for clear continuous gestures', () => {
     const fistHand = makeHand({ curled: [0, 1, 2, 3] });
     fistHand[4] = { x: 0.52, y: 0.70, z: 0 };
     // Model confident -> keep model result
@@ -210,16 +219,24 @@ test('hybridClassify falls back to geometric curls when model returns None or lo
     assert.equal(fromModel.type, 'fist');
     assert.equal(fromModel.source, 'model');
 
-    // Model returns None (e.g. tilted hand) -> geometric fallback still detects fist/point/two
-    const geoFist = hybridClassify(fistHand, [true, true, true, true], 'None', 0.1);
+    // Model returns None on clear hand -> geometric fallback detects continuous fist/point
+    const geoFist = hybridClassify(fistHand, [true, true, true, true], 'None', 0.1, { handPresence: 0.9 });
     assert.equal(geoFist.type, 'fist');
     assert.equal(geoFist.source, 'geo');
-    assert.ok(geoFist.score >= 0.45);
+    assert.ok(geoFist.score >= 0.5);
 
     const pointHand = makeHand({ curled: [1, 2, 3] });
-    const geoPoint = hybridClassify(pointHand, [false, true, true, true], 'None', 0.2);
+    const geoPoint = hybridClassify(pointHand, [false, true, true, true], 'None', 0.2, { handPresence: 0.85 });
     assert.equal(geoPoint.type, 'point');
     assert.equal(geoPoint.source, 'geo');
+
+    // Low hand presence (< 0.75) or discrete gesture ('two') must NOT trigger geometric fallback false positives
+    const blurryFist = hybridClassify(fistHand, [true, true, true, true], 'None', 0.1, { handPresence: 0.55 });
+    assert.equal(blurryFist.type, 'unknown');
+
+    const victoryHand = makeHand({ curled: [2, 3] });
+    const geoTwoBlocked = hybridClassify(victoryHand, [false, false, true, true], 'None', 0.2, { handPresence: 0.95 });
+    assert.equal(geoTwoBlocked.type, 'unknown');
 });
 function makePalm(index, pinky, wrist = { x: 0.5, y: 0.9, z: 0 }) {
     const lm = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
@@ -241,6 +258,16 @@ test('AutoRange amplifies narrow motion and damps wide motion', () => {
 
     const warm = new AutoRange({ warmup: 10 });
     assert.equal(warm.update(0.5), 1);
+
+    // minMove prevents stationary frames from collapsing the calibrated wide range
+    const steadyGuard = new AutoRange({ size: 30, warmup: 10, maxAmp: 1.6, minMove: 0.005 });
+    let activeAmp = 1;
+    for (let i = 0; i < 30; i++) activeAmp = steadyGuard.update(Math.sin(i * 0.4) * 0.5);
+    assert.ok(activeAmp < 0.8, `expected wide motion amp < 0.8, got ${activeAmp}`);
+    const lastPos = Math.sin(29 * 0.4) * 0.5;
+    let restingAmp = activeAmp;
+    for (let j = 0; j < 100; j++) restingAmp = steadyGuard.update(lastPos + 0.001);
+    assert.equal(restingAmp, activeAmp, 'holding hand still must not collapse AutoRange span');
 });
 
 test('palmFacing distinguishes facing vs edge-on palm', () => {
