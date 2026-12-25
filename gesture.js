@@ -14,22 +14,32 @@ const allowWorker =
     typeof createImageBitmap === 'function' &&
     typeof OffscreenCanvas !== 'undefined';
 const debugMode = params.get('debug') === '1';
-const intervalMs = positiveNumber(params.get('interval'), 33);
-const minCutOff = positiveNumber(params.get('mincutoff'), 1.0);
-const beta = nonNegativeNumber(params.get('beta'), 0.01);
-const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.8);
+const intervalMs = positiveNumber(params.get('interval'), 24);
+const minCutOff = positiveNumber(params.get('mincutoff'), 1.6);
+const beta = nonNegativeNumber(params.get('beta'), 0.08);
+const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.9);
 const resolution = parseResolution(params.get('res') || '640x480');
 
-const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 100) : null;
-const holds = holdOverride === null ? {} : {
-    default: holdOverride,
-    fist: holdOverride,
-    point: holdOverride,
-    two: holdOverride,
-    open: holdOverride,
-    thumbsUp: holdOverride,
-    unknown: holdOverride
-};
+const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 50) : null;
+const holds = holdOverride === null
+    ? {
+        default: 50,
+        fist: 40,
+        open: 40,
+        point: 50,
+        two: 80,
+        thumbsUp: 130,
+        unknown: 45
+    }
+    : {
+        default: holdOverride,
+        fist: holdOverride,
+        point: holdOverride,
+        two: holdOverride,
+        open: holdOverride,
+        thumbsUp: holdOverride,
+        unknown: holdOverride
+    };
 
 function positiveNumber(value, fallback) {
     const number = Number(value);
@@ -107,17 +117,17 @@ let pendingHands = 0;
 let pendingHandsCount = 0;
 let previousPalm = null;
 let previousHands = 0;
+let noHandSince = null;
+const NO_HAND_GRACE_MS = 180; // 短暂丢手宽容窗口：避免快速移动/光影闪断清空滤波与状态
 
 const palmXFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
 const palmYFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta });
-const pinchFilter = new Core.OneEuroFilter({ freq: 30, minCutOff, beta: Math.min(beta, 0.005) });
+const pinchFilter = new Core.OneEuroFilter({ freq: 30, minCutOff: Math.max(1.2, minCutOff * 0.8), beta: Math.min(beta, 0.04) });
 const curlTracker = new Core.CurlTracker();
-const pinchTracker = new Core.PinchTracker();
 const typeStabilizer = new Core.TypeStabilizer(holds);
 const pairMatcher = new Core.PairMatcher();
-const swipeDetector = new Core.SwipeDetector();
 const dialDetector = new Core.DialDetector();
-const categoryGate = new Core.CategoryGate({ enter: 0.6, exit: 0.45 });
+const categoryGate = new Core.CategoryGate({ enter: 0.45, exit: 0.30, unknownTolerance: 2 });
 const autoRangeX = new Core.AutoRange();
 const autoRangeY = new Core.AutoRange();
 let prevEdge = false;
@@ -249,10 +259,8 @@ function resetTracking() {
     palmYFilter.reset();
     pinchFilter.reset();
     curlTracker.reset();
-    pinchTracker.reset();
     typeStabilizer.reset();
     pairMatcher.reset();
-    swipeDetector.reset();
     dialDetector.reset();
     categoryGate.reset();
     autoRangeX.reset();
@@ -260,6 +268,7 @@ function resetTracking() {
     prevEdge = false;
     previousPalm = null;
     previousHands = 0;
+    noHandSince = null;
 }
 
 function handConfidence(handedness, index) {
@@ -277,12 +286,11 @@ function averageConfidence(handedness, count) {
 
 function statusFor(type, hands) {
     if (hands === 2) return 'gesture.twoHands';
-    if (type === 'point') return 'gesture.point';
     if (type === 'fist') return 'gesture.fist';
-    if (type === 'thumbsUp') return 'gesture.thumbsUp';
     if (type === 'open') return 'gesture.open';
+    if (type === 'point') return 'gesture.point';
     if (type === 'two') return 'gesture.two';
-    if (type === 'pinch') return 'gesture.pinch';
+    if (type === 'thumbsUp') return 'gesture.thumbsUp';
     return 'gesture.unknown';
 }
 
@@ -356,11 +364,22 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         st.detectFps = st.detectFps ? st.detectFps * 0.8 + sampleRate * 0.2 : sampleRate;
     }
 
-    const countState = updateHandCount(hands.length);
     if (!hands.length) {
+        // 短暂丢手宽容：180ms 内冻结位移但保留滤波器与分类器状态，防止快移掉帧重头预热
+        if (confirmedHands > 0) {
+            if (noHandSince === null) noHandSince = nowMs;
+            if (nowMs - noHandSince < NO_HAND_GRACE_MS) {
+                st.deltaX = 0;
+                st.deltaY = 0;
+                return;
+            }
+        }
+        updateHandCount(0);
         resetOutputForNoHand(st);
         return;
     }
+    noHandSince = null;
+    const countState = updateHandCount(hands.length);
     if (countState.waiting) {
         st.deltaX = 0;
         st.deltaY = 0;
@@ -385,12 +404,9 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         const palm = lm[Core.IDX.PALM];
         rawX = palm.x * 2 - 1;
         rawY = -(palm.y * 2 - 1);
-        if (debugMode) {
-            const curlResult = curlTracker.update(lm);
-            curls = curlResult.curls;
-            ratios = curlResult.ratios;
-        }
-        const pinchResult = pinchTracker.update(lm);
+        const curlResult = curlTracker.update(lm);
+        curls = curlResult.curls;
+        ratios = curlResult.ratios;
         const categories = Array.isArray(gestures) ? gestures[0] || [] : [];
         let best = null;
         for (const item of categories) {
@@ -398,13 +414,13 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         }
         const category = best && best.categoryName ? best.categoryName : 'None';
         const score = best ? Number(best.score) || 0 : 0;
-        // 捏合是几何判定（官方类别里没有），优先级高于模型类别
-        const mapped = pinchResult.pinch ? 'pinch' : Core.mapModelGesture(category);
-        const type = categoryGate.update(mapped, mapped === 'pinch' ? 1 : score);
-        st.confidence = mapped === 'pinch' ? Math.max(0.85, score) : score;
-        st.modelCategory = category;
+        // 官方模型优先 + 几何弯曲分类器混合兜底（解决手腕侧倾/弱光下模型输出 None）
+        const hybrid = Core.hybridClassify(lm, curls, category, score, 0.45);
+        const type = categoryGate.update(hybrid.type, hybrid.score);
+        st.confidence = hybrid.score;
+        st.modelCategory = hybrid.source === 'geo' ? `geo:${hybrid.type}` : category;
         st.gestureType = typeStabilizer.update(type, nowMs);
-        st.pinch = pinchResult.pinch;
+        st.pinch = false;
         st.pinchDistance = 0;
     } else {
         pair = pairMatcher.match(hands, handedness);
@@ -435,24 +451,17 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
     st.pinchDistance = filteredPinch;
     st.isFist = st.gestureType === 'fist';
     st.edge = Math.abs(filteredX) > edgeThreshold || Math.abs(filteredY) > edgeThreshold;
-    // 掌心朝向：侧向/背向时旋转不可靠；离开边缘死区的那一帧也冻结（避免滤波追赶造成跳动）
     const facing = count === 1 ? Core.palmFacing(hands[0]) : 1;
     st.palmFront = Number(facing.toFixed(2));
     st.autoRange = { x: Number(ampX.toFixed(2)), y: Number(ampY.toFixed(2)) };
     const leaveEdge = prevEdge && !st.edge;
     prevEdge = st.edge;
-    const rotationBlocked = st.edge || leaveEdge || (count === 1 && facing < 0.45);
-    st.deltaX = rotationBlocked ? 0 : Core.clamp(rawDeltaX * ampX, -0.15, 0.15);
-    st.deltaY = rotationBlocked ? 0 : Core.clamp(rawDeltaY * ampY, -0.15, 0.15);
+    // 握拳抓转不挑掌心法线角度，仅在画幅最外缘死区与离边首帧冻结增量
+    const rotationBlocked = st.edge || leaveEdge;
+    st.deltaX = rotationBlocked ? 0 : Core.clamp(rawDeltaX * ampX, -0.2, 0.2);
+    st.deltaY = rotationBlocked ? 0 : Core.clamp(rawDeltaY * ampY, -0.2, 0.2);
     previousPalm = { x: filteredX, y: filteredY };
     previousHands = count;
-    if (count === 1 && (st.gestureType === 'point' || st.gestureType === 'fist')) {
-        const swipe = swipeDetector.update(-filteredX, filteredY, nowMs);
-        if (swipe.dir) {
-            st.swipe = (st.swipe || 0) + 1;
-            st.swipeDir = swipe.dir > 0 ? 'right' : 'left';
-        }
-    }
     if (count === 2 && pair) {
         const leftPalm = hands[pair.left][Core.IDX.PALM];
         const rightPalm = hands[pair.right][Core.IDX.PALM];
@@ -535,18 +544,21 @@ function scheduleDetection() {
     }
 }
 
-// 自适应检测间隔：推理耗时高时放宽（最多 100ms，保住渲染帧率），
-// 耗时低时逐步回到基线（?interval= 配置值）；样本间隔 dtMs 会真实输出，
-// 因此相机位移/缩放的"每秒速度"不受间隔变化影响
+// 自适应检测间隔：Worker 模式下由 workerBusy 背压自然满速运行（25~30 FPS），不再因推理 >12ms 误锁 10 FPS；
+// 仅主线程回退模式下按耗时放宽间隔，保住 Three.js 渲染帧率。
 let detectSampleCount = 0;
 function adaptInterval() {
+    if (gestureWorker) {
+        effectiveInterval = intervalMs;
+        return;
+    }
     detectSampleCount++;
     if (detectSampleCount < 20) return; // 跳过模型预热期的耗时尖峰，避免无谓放宽
     const detectMs = window.gestureState.detectMs;
     if (!detectMs) return;
-    if (detectMs > 12) {
-        effectiveInterval = Math.min(100, effectiveInterval + 4);
-    } else if (detectMs < 9 && effectiveInterval > intervalMs) {
+    if (detectMs > 18) {
+        effectiveInterval = Math.min(80, effectiveInterval + 4);
+    } else if (detectMs < 12 && effectiveInterval > intervalMs) {
         effectiveInterval = Math.max(intervalMs, effectiveInterval - 4);
     }
 }
@@ -624,11 +636,11 @@ async function createGestureRecognizer(vision, GestureRecognizer) {
         baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.6,
-        minHandPresenceConfidence: 0.6,
-        minTrackingConfidence: 0.6,
-        // 阈值放低到 0.4，把候选交给 CategoryGate 做 0.6/0.45 滞回
-        cannedGesturesClassifierOptions: { scoreThreshold: 0.4 }
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.45,
+        // 阈值放低到 0.3，把候选交给 CategoryGate 做 0.45/0.30 滞回与混合兜底
+        cannedGesturesClassifierOptions: { scoreThreshold: 0.3 }
     });
     if (forceCpu) return GestureRecognizer.createFromOptions(vision, options('CPU'));
     try {

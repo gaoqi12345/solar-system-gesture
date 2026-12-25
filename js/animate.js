@@ -4,8 +4,6 @@ import {computeSunOcclusion, dampFactor} from './utils.js';
 import {simDelta, dispatchTimeState, updateScaleMix} from './time.js';
 import {updateFocus, updateCruise} from './focus.js';
 import {applyGestureControl, gestureReset} from './gesture-control.js';
-import {hidePlanetInfo} from './panels.js';
-var gestureInfoShown = false;
 // ========== 动画循环 ==========
 var prevTime = performance.now();
 var animFrameId = null;
@@ -191,15 +189,8 @@ function renderFrame() {
             state.gesture.targetPos.copy(state.camera.position);
             state.gesture.targetLook.copy(state.controls.target);
         }
-        // V 手势激活期间显示最近行星信息；切换手势立即隐藏
-        if (gs.gestureType === 'two') {
-            gestureInfoShown = true;
-        } else if (gestureInfoShown) {
-            gestureInfoShown = false;
-            hidePlanetInfo();
-        }
-        // 帧率无关指数平滑（60fps 下约 0.125，高刷屏保持同等跟手度）
-        var gLerp = state.reducedMotion ? 1 : dampFactor(8, delta);
+        // 帧率无关指数平滑（高跟手度，高刷屏保持同等响应）
+        var gLerp = state.reducedMotion ? 1 : dampFactor(12, delta);
         state.camera.position.lerp(state.gesture.targetPos, gLerp);
         state.controls.target.lerp(state.gesture.targetLook, gLerp);
         state.camera.lookAt(state.controls.target);
@@ -208,11 +199,6 @@ function renderFrame() {
         // 手势刚离开时重置基准状态，避免下次激活跳变
         if (state.gesture.wasActive) gestureReset();
         state.gesture.wasActive = false;
-        // 松手立即隐藏 V 手势信息面板
-        if (gestureInfoShown) {
-            gestureInfoShown = false;
-            hidePlanetInfo();
-        }
 
         if (!state.controls.enabled && state.controlMode === 'orbit') state.controls.enabled = true;
         if (state.controlMode === 'orbit') {

@@ -178,11 +178,10 @@
                     } else if (hands === 1) {
                         var type = state.gestureType;
                         var gestureLabels = {
+                            fist: ['✊', translate('hud.rotate', '抓转')],
+                            open: ['🖐️', translate('hud.release', '松手归位')],
                             point: ['☝️', translate('hud.forward', '前进')],
-                            fist: ['✊', translate('hud.back', '后退')],
-                            open: ['🖐️', translate('hud.rotate', '旋转')],
-                            two: ['✌️', translate('hud.info', '查看信息')],
-                            pinch: ['👌', translate('hud.select', '选择行星')],
+                            two: ['✌️', translate('hud.nextPlanet', '切换行星')],
                             thumbsUp: ['👍', translate('hud.reset', '重置视图')]
                         };
                         var mapped = gestureLabels[type];

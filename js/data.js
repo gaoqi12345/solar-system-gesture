@@ -164,10 +164,10 @@ function createRandom(seed) {
 }
 var random = createRandom(RANDOM_SEED);
 var CONFIG = {
-    rotSens: numParam('sens', 3.5), // 手掌旋转灵敏度
-    moveSpeed: numParam('speed', 45), // 前进/后退速度（单位/秒）
-    zoomRatioMin: 0.92, // 每个检测样本的缩放比下限（防跳变）
-    zoomRatioMax: 1.08, // 每个检测样本的缩放比上限
+    rotSens: numParam('sens', 4.2), // 握拳拖拽旋转灵敏度
+    moveSpeed: numParam('speed', 45), // 前进速度（单位/秒）
+    zoomRatioMin: 0.84, // 每个检测样本的缩放比下限（防跳变同时保持跟手）
+    zoomRatioMax: 1.18, // 每个检测样本的缩放比上限
 };
 function getInitialScaleMode() {
     var urlMode = new URLSearchParams(window.location.search).get('scale');

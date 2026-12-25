@@ -1,7 +1,6 @@
 import {state} from './state.js';
-import {CONFIG, SUN_RADIUS, clampNum, SUN_DATA} from './data.js';
-import {findNearestInFront, showNearestPlanetInfo, cyclePlanet, resetView, getFocusRadius, frameFocusForGesture, dispatchFocusState} from './focus.js';
-import {showPlanetInfo, hidePlanetInfo} from './panels.js';
+import {CONFIG, SUN_RADIUS, clampNum} from './data.js';
+import {cyclePlanet, resetView, getFocusRadius, frameFocusForGesture, dispatchFocusState} from './focus.js';
 import {stepTimeSpeed} from './time.js';
 import {adaptiveMoveSpeed} from '../gesture-core.js';
 function applyGestureControl(gs) {
@@ -20,50 +19,33 @@ function applyGestureControl(gs) {
     }
 
     var now = performance.now();
+    // 👍 竖拇指 → 重置视角回到太阳
     if (
         gs.gestureType === 'thumbsUp' &&
         state.gesture.prevType !== 'thumbsUp' &&
-        now - state.gesture.lastThumbsUp > 1500
+        now - state.gesture.lastThumbsUp > 1200
     ) {
         resetView();
         state.gesture.targetLook.set(0, 0, 0);
         state.gesture.lastThumbsUp = now;
     }
 
-    if (gs.swipe !== state.gesture.lastSwipe) {
-        if (cyclePlanet(gs.swipeDir === 'left' ? 1 : -1)) {
+    // ✌️ 比 V → 切换并聚焦下一颗行星（自动取景 + 显示信息面板）
+    if (
+        gs.gestureType === 'two' &&
+        state.gesture.prevType !== 'two' &&
+        now - state.gesture.lastVictoryCycle > 900
+    ) {
+        if (cyclePlanet(1)) {
             frameFocusForGesture(state.focusRef);
         }
-        state.gesture.lastSwipe = gs.swipe;
+        state.gesture.lastVictoryCycle = now;
     }
+
+    // 🖐️🖐️ 双手旋转手对 → 调整时间倍速（含倒放档）
     if (gs.dial !== state.gesture.lastDial) {
         stepTimeSpeed(gs.dialStep);
         state.gesture.lastDial = gs.dial;
-    }
-
-    if (
-        gs.gestureType === 'pinch' &&
-        state.gesture.prevType !== 'pinch' &&
-        performance.now() - state.gesture.lastPinchSelect > 800
-    ) {
-        var pinchHit = findNearestInFront();
-        if (pinchHit && pinchHit.item) {
-            state.focusRef = pinchHit.item;
-            frameFocusForGesture(state.focusRef);
-            showPlanetInfo(pinchHit.item.data);
-            dispatchFocusState(pinchHit.item.data.name);
-        } else if (pinchHit && pinchHit.sun) {
-            state.focusRef = {sun: true};
-            frameFocusForGesture(state.focusRef);
-            showPlanetInfo(SUN_DATA);
-            dispatchFocusState('Sun');
-        } else {
-            state.focusRef = null;
-            state.focusTarget = null;
-            hidePlanetInfo();
-            dispatchFocusState(null);
-        }
-        state.gesture.lastPinchSelect = performance.now();
     }
 
     // 手数变化：重置缩放基准，避免第二只手进入瞬间 ratio 爆炸
@@ -75,8 +57,8 @@ function applyGestureControl(gs) {
     // 样本间隔（秒），clamp 防异常值
     var sampleDt = Math.min(0.2, Math.max(0.01, (gs.dtMs || 33) / 1000));
 
-    // 按住时长：持续前进/后退最多再加速 2 倍（换手势/松手即清零）
-    var moving = gs.hands === 1 && (gs.gestureType === 'point' || gs.gestureType === 'fist');
+    // 按住时长：竖食指持续前进最多再加速 2 倍（换手势/松手即清零）
+    var moving = gs.hands === 1 && gs.gestureType === 'point';
     state.gesture.moveHold = moving ? Math.min(2, (state.gesture.moveHold || 0) + sampleDt) : 0;
 
     function clearFocusLock() {
@@ -90,27 +72,20 @@ function applyGestureControl(gs) {
     }
 
     if (gs.hands === 1) {
-        if (gs.gestureType === 'point') {
-            // 竖食指 → 前进（主动移动相机时解除聚焦跟随）
-            clearFocusLock();
-            moveForward(sampleDt);
-        } else if (gs.gestureType === 'fist') {
-            // 握拳 → 后退
-            clearFocusLock();
-            moveBackward(sampleDt);
-        } else if (gs.gestureType === 'open') {
-            // 张开 → 旋转（增量由 gesture.js 计算，边缘死区时忽略）
-            if (!gs.edge && (gs.deltaX !== 0 || gs.deltaY !== 0)) {
+        if (gs.gestureType === 'fist') {
+            // ✊ 握拳拖拽 → 抓住宇宙旋转（切入握拳首帧跳过增量，避免合拳瞬间抖动）
+            if (state.gesture.prevType === 'fist' && !gs.edge && (gs.deltaX !== 0 || gs.deltaY !== 0)) {
                 clearFocusLock();
                 rotateCamera(gs.deltaX, gs.deltaY);
             }
-        } else if (gs.gestureType === 'two') {
-            // V 手势 → 显示相机前方最近行星信息（无相机动作，避免冲突）
-            showNearestPlanetInfo(performance.now());
+        } else if (gs.gestureType === 'point') {
+            // ☝️ 竖食指 → 沿视线前进
+            clearFocusLock();
+            moveForward(sampleDt);
         }
-        // pinch / unknown → 无操作，避免误触
+        // 🖐️ open（松手归位离合器） / two / thumbsUp / unknown → 不触发连续拖拽
     }
-    // 双手 → 缩放（掌心间距比值，逐样本限幅防跳变）
+    // 🖐️🖐️ 双手 → 缩放（掌心间距比值，逐样本限幅防跳变）
     else if (gs.hands === 2) {
         if (state.gesture.prevPinch > 0.05 && gs.pinchDistance > 0.05) {
             var ratio = clampNum(gs.pinchDistance / state.gesture.prevPinch, CONFIG.zoomRatioMin, CONFIG.zoomRatioMax);
@@ -124,12 +99,12 @@ function applyGestureControl(gs) {
     state.gesture.prevType = gs.gestureType;
 }
 
-// 旋转：绕 state.gesture.targetLook 球坐标旋转（写入目标位置，由 animate lerp 平滑）
+// 旋转：绕 state.gesture.targetLook 球坐标旋转（写入目标位置，由 animate 指数平滑）
 function rotateCamera(dx, dy) {
     if (!isFinite(dx) || !isFinite(dy)) return;
     // 限幅：追踪跳变（换手/恢复）时防止一次性转过量
-    dx = clampNum(dx, -0.08, 0.08);
-    dy = clampNum(dy, -0.08, 0.08);
+    dx = clampNum(dx, -0.16, 0.16);
+    dy = clampNum(dy, -0.16, 0.16);
     var target = state.gesture.targetLook;
     var offset = state.tmp.offset.copy(state.gesture.targetPos).sub(target);
     var radius = offset.length();
@@ -149,24 +124,15 @@ function rotateCamera(dx, dy) {
     state.gesture.targetPos.copy(target).add(offset);
 }
 
-// 前进/后退：沿视线方向移动（target 同步移动，写入目标位置）
+// 前进：沿视线方向移动（target 同步移动，写入目标位置）
 // 速度按"到注视点距离"自适应（30~90 单位/秒），持续按住最多再 ×2
-function moveStep(direction, dt) {
+function moveForward(dt) {
     var distance = state.camera.position.distanceTo(state.controls.target);
     var speed = adaptiveMoveSpeed(distance, state.gesture.moveHold || 0, CONFIG.moveSpeed / 45);
     state.camera.getWorldDirection(state.tmp.moveDir);
-    state.tmp.moveDir.multiplyScalar(direction * speed * dt);
+    state.tmp.moveDir.multiplyScalar(speed * dt);
     state.gesture.targetPos.add(state.tmp.moveDir);
     state.gesture.targetLook.add(state.tmp.moveDir);
-}
-
-function moveForward(dt) {
-    moveStep(1, dt);
-}
-
-// 后退：沿视线反方向移动
-function moveBackward(dt) {
-    moveStep(-1, dt);
 }
 
 // 缩放：改变相机到 target 的距离（写入目标位置，带天体表面防穿模保护）

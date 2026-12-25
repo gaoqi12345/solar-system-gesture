@@ -12,6 +12,7 @@ import {
     DialDetector,
     mapModelGesture,
     CategoryGate,
+    hybridClassify,
     AutoRange,
     palmFacing,
     adaptiveMoveSpeed
@@ -189,6 +190,36 @@ test('CategoryGate uses enter/exit hysteresis', () => {
     assert.equal(gate.current, 'unknown');
     gate.reset();
     assert.equal(gate.current, 'unknown');
+});
+
+test('CategoryGate tolerates brief unknown jitter frames when unknownTolerance is set', () => {
+    const gate = new CategoryGate({ enter: 0.45, exit: 0.30, unknownTolerance: 2 });
+    assert.equal(gate.update('fist', 0.6), 'fist');
+    // 1~2 frames of brief None/unknown jitter should NOT drop the active fist drag
+    assert.equal(gate.update('unknown', 0), 'fist');
+    assert.equal(gate.update('unknown', 0), 'fist');
+    // 3rd consecutive unknown clears cleanly
+    assert.equal(gate.update('unknown', 0), 'unknown');
+});
+
+test('hybridClassify falls back to geometric curls when model returns None or low confidence', () => {
+    const fistHand = makeHand({ curled: [0, 1, 2, 3] });
+    fistHand[4] = { x: 0.52, y: 0.70, z: 0 };
+    // Model confident -> keep model result
+    const fromModel = hybridClassify(fistHand, [true, true, true, true], 'Closed_Fist', 0.82);
+    assert.equal(fromModel.type, 'fist');
+    assert.equal(fromModel.source, 'model');
+
+    // Model returns None (e.g. tilted hand) -> geometric fallback still detects fist/point/two
+    const geoFist = hybridClassify(fistHand, [true, true, true, true], 'None', 0.1);
+    assert.equal(geoFist.type, 'fist');
+    assert.equal(geoFist.source, 'geo');
+    assert.ok(geoFist.score >= 0.45);
+
+    const pointHand = makeHand({ curled: [1, 2, 3] });
+    const geoPoint = hybridClassify(pointHand, [false, true, true, true], 'None', 0.2);
+    assert.equal(geoPoint.type, 'point');
+    assert.equal(geoPoint.source, 'geo');
 });
 function makePalm(index, pinky, wrist = { x: 0.5, y: 0.9, z: 0 }) {
     const lm = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));

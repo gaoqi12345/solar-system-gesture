@@ -345,23 +345,33 @@ export function mapModelGesture(categoryName) {
     return MODEL_GESTURE_MAP[categoryName] || 'unknown';
 }
 
-// 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter
+// 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter；
+// unknownTolerance > 0 时容忍短暂 1~2 帧 None 抖动，避免手势过程中瞬间掉帧重置
 export class CategoryGate {
-    constructor({ enter = 0.6, exit = 0.45 } = {}) {
+    constructor({ enter = 0.6, exit = 0.45, unknownTolerance = 0 } = {}) {
         this.enter = enter;
         this.exit = exit;
+        this.unknownTolerance = Math.max(0, Number(unknownTolerance) || 0);
         this.current = 'unknown';
         this.score = 0;
+        this.unknownStreak = 0;
     }
 
     update(type, score) {
         const value = Number.isFinite(score) ? score : 0;
         if (type === 'unknown') {
-            // 模型明确"无手势"时直接清空，避免 None 高分把旧手势卡住
+            if (this.current !== 'unknown' && this.unknownStreak < this.unknownTolerance) {
+                this.unknownStreak++;
+                this.score = value;
+                return this.current;
+            }
+            // 模型明确"无手势"且超出宽容帧数后清空，避免旧手势卡住
             this.current = 'unknown';
+            this.unknownStreak = 0;
             this.score = value;
             return this.current;
         }
+        this.unknownStreak = 0;
         if (type === this.current) {
             if (value < this.exit) this.current = 'unknown';
         } else if (value >= this.enter) {
@@ -374,7 +384,23 @@ export class CategoryGate {
     reset() {
         this.current = 'unknown';
         this.score = 0;
+        this.unknownStreak = 0;
     }
+}
+
+// 混合手势分类：优先采用官方模型类别，当模型返回 None 或置信度偏低（如手指倾斜）时
+// 用 21 关键点几何手指弯曲分类器兜底，大幅提升侧倾/弱光下的召回率（不触发易与握拳冲突的 pinch）
+export function hybridClassify(lm, curls, categoryName, score, fallbackThreshold = 0.45) {
+    const modelType = mapModelGesture(categoryName);
+    const modelScore = Number.isFinite(score) ? score : 0;
+    if (modelType !== 'unknown' && modelScore >= fallbackThreshold) {
+        return { type: modelType, score: modelScore, source: 'model' };
+    }
+    const geoType = classifyGesture(lm, curls, false);
+    if (geoType !== 'unknown') {
+        return { type: geoType, score: Math.max(modelScore, 0.56), source: 'geo' };
+    }
+    return { type: modelType, score: modelScore, source: 'model' };
 }
 
 // ========== 自适应辅助 ==========

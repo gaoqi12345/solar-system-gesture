@@ -39,6 +39,7 @@ const state = {
         prevType: 'unknown',
         moveHold: 0,
         lastPinchSelect: 0,
+        lastVictoryCycle: 0,
         lastThumbsUp: 0,
         lastSwipe: 0,
         lastDial: 0,
