@@ -115,3 +115,16 @@ test('PWA manifest and Service Worker precache paths are valid on disk', () => {
         assert.ok(fs.existsSync(abs), `sw.js precache asset ${rel} must exist`);
     }
 });
+
+test('MediaPipe streaming progress expected byte sizes match vendored WASM and model binaries', () => {
+    const wasmSize = fs.statSync(path.join(ROOT, 'vendor/mediapipe/package/wasm/vision_wasm_internal.wasm')).size;
+    const modelSize = fs.statSync(path.join(ROOT, 'vendor/mediapipe/gesture_recognizer.task')).size;
+
+    for (const rel of ['js/gesture-worker.js', 'gesture.js']) {
+        const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        const wm = /WASM_EXPECTED_BYTES\s*=\s*(\d+)/.exec(src);
+        const mm = /MODEL_EXPECTED_BYTES\s*=\s*(\d+)/.exec(src);
+        assert.ok(wm && Number(wm[1]) === wasmSize, `${rel} WASM_EXPECTED_BYTES must equal ${wasmSize}`);
+        assert.ok(mm && Number(mm[1]) === modelSize, `${rel} MODEL_EXPECTED_BYTES must equal ${modelSize}`);
+    }
+});

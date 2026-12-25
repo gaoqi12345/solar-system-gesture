@@ -3,7 +3,12 @@
 import * as Core from './gesture-core.js';
 
 const WASM_URL = './vendor/mediapipe/package/wasm';
+const WASM_LOADER_URL = './vendor/mediapipe/package/wasm/vision_wasm_internal.js';
+const WASM_BINARY_URL = './vendor/mediapipe/package/wasm/vision_wasm_internal.wasm';
 const GESTURE_MODEL_URL = './vendor/mediapipe/gesture_recognizer.task';
+const WASM_EXPECTED_BYTES = 9423986;
+const MODEL_EXPECTED_BYTES = 8373440;
+const TOTAL_EXPECTED_BYTES = WASM_EXPECTED_BYTES + MODEL_EXPECTED_BYTES;
 const params = new URLSearchParams(location.search);
 const enabledByUrl = params.get('nogesture') !== '1';
 const forceByUrl = params.get('gesture') === '1';
@@ -93,6 +98,9 @@ let ctx = null;
 let statusEl = null;
 let gestureRecognizer = null;
 let gestureWorker = null;
+let pendingInitWorker = null;
+let mainLoadAbortController = null;
+let loadProgressPercent = null;
 let workerBusy = false;
 let lastMainTimestamp = 0;
 let modelPromise = null;
@@ -180,6 +188,7 @@ function dispatchGestureState(reason, extra = {}) {
             reason,
             loading: Boolean(enablePromise) && !running,
             streaming: Boolean(video && video.srcObject),
+            progress: loadProgressPercent,
             ...extra
         }
     }));
@@ -644,9 +653,59 @@ function loadVisionApi() {
     return visionApiPromise;
 }
 
-async function createGestureRecognizer(vision, GestureRecognizer) {
+async function fetchBufferWithProgress(url, expectedBytes, signal, onBytes) {
+    const response = await fetch(url, signal ? { signal } : undefined);
+    if (!response.ok) throw new Error(`HTTP ${response.status} loading ${url}`);
+    if (!response.body || typeof response.body.getReader !== 'function') {
+        const buf = new Uint8Array(await response.arrayBuffer());
+        onBytes(buf.byteLength);
+        return buf;
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+    let lastReport = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength) {
+            chunks.push(value);
+            received += value.byteLength;
+            const now = performance.now();
+            if (now - lastReport >= 70) {
+                lastReport = now;
+                onBytes(Math.min(received, expectedBytes));
+            }
+        }
+    }
+    const merged = new Uint8Array(received);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+        merged.set(chunks[i], offset);
+        offset += chunks[i].byteLength;
+    }
+    onBytes(expectedBytes);
+    return merged;
+}
+
+function abortPendingModelLoad() {
+    if (pendingInitWorker) {
+        try { pendingInitWorker.postMessage({ type: 'abort' }); } catch (e) { /* ignore */ }
+        try { pendingInitWorker.terminate(); } catch (e) { /* ignore */ }
+        pendingInitWorker = null;
+    }
+    if (mainLoadAbortController) {
+        try { mainLoadAbortController.abort(); } catch (e) { /* ignore */ }
+        mainLoadAbortController = null;
+    }
+    modelPromise = null;
+    loadProgressPercent = null;
+}
+
+async function createGestureRecognizer(vision, GestureRecognizer, modelAssetBuffer) {
+    const baseOpts = modelAssetBuffer ? { modelAssetBuffer } : { modelAssetPath: GESTURE_MODEL_URL };
     const options = (delegate) => ({
-        baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
+        baseOptions: { ...baseOpts, delegate },
         runningMode: 'VIDEO',
         numHands: 2,
         minHandDetectionConfidence: 0.55,
@@ -664,6 +723,16 @@ async function createGestureRecognizer(vision, GestureRecognizer) {
     }
 }
 
+function reportModelProgress(percent) {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    if (loadProgressPercent === clamped) return;
+    loadProgressPercent = clamped;
+    if (enablePromise && !running) {
+        setStatus('gesture.loadingModelProgress', { percent: clamped });
+        dispatchGestureState('loading', { loading: true, progress: clamped });
+    }
+}
+
 function initGestureWorker() {
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -674,18 +743,26 @@ function initGestureWorker() {
             reject(err);
             return;
         }
+        pendingInitWorker = worker;
         const finishError = (err) => {
             if (settled) return;
             settled = true;
+            if (pendingInitWorker === worker) pendingInitWorker = null;
             try { worker.terminate(); } catch (e) { /* ignore */ }
             reject(err);
         };
         worker.onmessage = (event) => {
             const msg = event && event.data;
             if (!msg) return;
+            if (msg.type === 'init-progress') {
+                if (typeof msg.percent === 'number') reportModelProgress(msg.percent);
+                return;
+            }
             if (msg.type === 'init-ok') {
                 if (settled) return;
                 settled = true;
+                if (pendingInitWorker === worker) pendingInitWorker = null;
+                reportModelProgress(100);
                 resolve(worker);
                 return;
             }
@@ -721,6 +798,7 @@ function loadModel() {
     if (gestureRecognizer || gestureWorker) return Promise.resolve();
     if (!modelPromise) {
         modelPromise = (async () => {
+            reportModelProgress(1);
             if (allowWorker) {
                 try {
                     gestureWorker = await initGestureWorker();
@@ -728,15 +806,47 @@ function loadModel() {
                     window.gestureState.ready = true;
                     return;
                 } catch (workerError) {
+                    if (!enablePromise) throw workerError;
                     console.warn('手势 Worker 初始化失败，自动回退主线程推理:', workerError);
                     gestureWorker = null;
                 }
             }
-            const { FilesetResolver, GestureRecognizer } = await loadVisionApi();
-            const vision = await FilesetResolver.forVisionTasks(WASM_URL);
-            gestureRecognizer = await createGestureRecognizer(vision, GestureRecognizer);
-            window.gestureState.backend = 'main';
-            window.gestureState.ready = true;
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            mainLoadAbortController = controller;
+            const signal = controller ? controller.signal : undefined;
+            let wasmLoaded = 0;
+            let modelLoaded = 0;
+            const updateMainProgress = () => {
+                const ratio = Math.min(1, (wasmLoaded + modelLoaded) / TOTAL_EXPECTED_BYTES);
+                reportModelProgress(Math.max(1, Math.min(98, Math.round(ratio * 98))));
+            };
+            let wasmBlobUrl = null;
+            try {
+                const [visionApi, wasmBytes, modelBytes] = await Promise.all([
+                    loadVisionApi(),
+                    fetchBufferWithProgress(WASM_BINARY_URL, WASM_EXPECTED_BYTES, signal, (n) => {
+                        wasmLoaded = n;
+                        updateMainProgress();
+                    }),
+                    fetchBufferWithProgress(GESTURE_MODEL_URL, MODEL_EXPECTED_BYTES, signal, (n) => {
+                        modelLoaded = n;
+                        updateMainProgress();
+                    }),
+                ]);
+                reportModelProgress(99);
+                wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+                const visionFileset = {
+                    wasmLoaderPath: WASM_LOADER_URL || `${WASM_URL}/vision_wasm_internal.js`,
+                    wasmBinaryPath: wasmBlobUrl,
+                };
+                gestureRecognizer = await createGestureRecognizer(visionFileset, visionApi.GestureRecognizer, modelBytes);
+                reportModelProgress(100);
+                window.gestureState.backend = 'main';
+                window.gestureState.ready = true;
+            } finally {
+                if (wasmBlobUrl) URL.revokeObjectURL(wasmBlobUrl);
+                if (mainLoadAbortController === controller) mainLoadAbortController = null;
+            }
         })().catch((error) => {
             modelPromise = null;
             throw error;
@@ -778,10 +888,14 @@ async function enableGesture(reason = 'user') {
                 throw new Error('Camera access is unavailable');
             }
             setStatus('gesture.requesting');
-            dispatchGestureState('loading', { loading: true });
+            dispatchGestureState('loading', { loading: true, progress: 0 });
+            // 三路并发：在用户看摄像头权限弹窗的数秒内，后台 Worker 已同时并发拉取 WASM 与 .task 模型
+            const modelTask = loadModel();
+            modelTask.catch(() => {}); // 防止摄像头先拒绝时产生未捕获拒绝
             stream = await getCameraStream();
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
+                abortPendingModelLoad();
                 return false;
             }
             video.srcObject = stream;
@@ -792,21 +906,33 @@ async function enableGesture(reason = 'user') {
                 console.warn('视频自动播放失败，请由用户操作触发播放:', playError);
             }
             syncCanvasSize();
-            setStatus('gesture.loadingModel');
-            dispatchGestureState('loading', { loading: true, streaming: true });
-            await loadModel();
+            if (!gestureRecognizer && !gestureWorker) {
+                if (typeof loadProgressPercent === 'number' && loadProgressPercent > 0) {
+                    setStatus('gesture.loadingModelProgress', { percent: loadProgressPercent });
+                } else {
+                    setStatus('gesture.loadingModel');
+                }
+                dispatchGestureState('loading', {
+                    loading: true,
+                    streaming: true,
+                    progress: loadProgressPercent,
+                });
+            }
+            await modelTask;
             if (requestId !== enableRequestId) {
                 for (const track of stream.getTracks()) track.stop();
                 if (video?.srcObject === stream) video.srcObject = null;
                 return false;
             }
+            loadProgressPercent = null;
             running = true;
             window.gestureState.ready = true;
             setStatus('gesture.ready');
             scheduleDetection();
-            dispatchGestureState(reason);
+            dispatchGestureState(reason, { progress: null });
             return true;
         } catch (error) {
+            abortPendingModelLoad();
             if (requestId !== enableRequestId) {
                 if (stream?.getTracks) {
                     for (const track of stream.getTracks()) track.stop();
@@ -831,6 +957,11 @@ function disableGesture(reason = 'user') {
     ensureElements();
     ++enableRequestId;
     enablePromise = null;
+    if (!gestureRecognizer && !gestureWorker) {
+        abortPendingModelLoad();
+    } else {
+        loadProgressPercent = null;
+    }
     running = false;
     pausedForVisibility = false;
     releasedForVisibility = false;

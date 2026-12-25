@@ -40,7 +40,7 @@ const KEYWORDS = new Set([
 const BROWSER_GLOBALS = new Set([
     'window', 'self', 'document', 'navigator', 'location', 'localStorage', 'performance', 'console',
     'requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout',
-    'setInterval', 'clearInterval', 'URL', 'URLSearchParams', 'CustomEvent', 'Event',
+    'setInterval', 'clearInterval', 'URL', 'URLSearchParams', 'CustomEvent', 'Event', 'AbortController',
     'Image', 'OffscreenCanvas', 'Blob', 'Worker', 'createImageBitmap', 'caches', 'fetch', 'importScripts',
     'Float32Array', 'Uint8Array', 'Int32Array',
     'Math', 'Number', 'String', 'Boolean', 'Object', 'Array', 'Set', 'Map', 'WeakMap',

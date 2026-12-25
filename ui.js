@@ -92,6 +92,8 @@
     var gestureHudConfFill = get('gesture-hud-conf-fill');
     var gestureHudConfText = get('gesture-hud-conf-text');
     var gestureStatus = get('gesture-status');
+    var gestureLoadTrack = get('gesture-load-track');
+    var gestureLoadBar = get('gesture-load-bar');
     var lastTimeState = null;
     var lastGestureEnabled = false;
     var lastGestureReason = 'init';
@@ -399,6 +401,20 @@
         }
     }
 
+    function syncGestureLoadBar(detail) {
+        if (!gestureLoadTrack || !gestureLoadBar) return;
+        if (!lastGestureLoading) {
+            gestureLoadTrack.hidden = true;
+            gestureLoadBar.style.width = '0%';
+            return;
+        }
+        var progress = detail && typeof detail.progress === 'number' && isFinite(detail.progress)
+            ? Math.max(2, Math.min(100, detail.progress))
+            : 4;
+        gestureLoadTrack.hidden = false;
+        gestureLoadBar.style.width = progress + '%';
+    }
+
     function updateGestureState(detail) {
         if (!detail || typeof detail !== 'object') return;
         var enabled = detail.enabled === true;
@@ -406,6 +422,7 @@
         if (typeof detail.reason === 'string') lastGestureReason = detail.reason;
         lastGestureLoading = detail.loading === true;
         syncGesturePanelAppearance(detail);
+        syncGestureLoadBar(detail);
         syncHudPolling();
         updateGestureHud();
         if (!gestureButton) return;

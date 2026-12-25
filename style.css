@@ -633,6 +633,32 @@ body.has-planet-info #info {
     text-align: center;
 }
 
+#gesture-load-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    height: 3px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.14);
+}
+
+#gesture-load-track[hidden] {
+    display: none;
+}
+
+#gesture-panel:not(.has-stream) #gesture-load-track {
+    position: static;
+}
+
+#gesture-load-bar {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #72a6ff, #8ce6cf);
+    transition: width 0.16s ease;
+}
+
 /*
  * 移动端底部安全区（必须放在 #gesture-panel 的基础规则之后）。
  * <=460px 的控制条固定为两行，粗指针设备会扩展至约 101px，预留 132px；
