@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   verify:
-    name: Static Check & Unit Tests
+    name: Static Check, Unit & Smoke Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,8 +21,20 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Run syntax, module contract, identifier & i18n checks
+      - name: Install devDependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run syntax, module contract, identifier, SW precache & i18n checks
         run: npm run check
 
       - name: Run unit & integration tests
         run: npm test
+
+      - name: Run headless browser smoke test
+        env:
+          CI: 'true'
+          SSG_CHANNEL: chromium
+        run: npm run test:smoke

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {state} from './state.js';
 import {random} from './data.js';
+import {TEXTURE_TIER} from './assets.js';
 
 function makeStarSpriteTexture() {
     var canvas = document.createElement('canvas');
@@ -25,17 +26,17 @@ var STAR_PALETTE = [
     [1.0, 0.84, 0.66],
 ];
 
-// ========== 创建星空 ==========
+// ========== 创建星空（半径外扩至 1800..2600 防远轨穿帮，移动端粒子数自适应减半） ==========
 function createStarField() {
     var starsGeometry = new THREE.BufferGeometry();
-    var starCount = 15000;
+    var starCount = TEXTURE_TIER === '512' ? 7500 : 15000;
     var positions = new Float32Array(starCount * 3);
     var colors = new Float32Array(starCount * 3);
 
-    // 先生成全部位置，保持与固定种子 (?seed=) 的随机数序列完全一致
+    // 先生成全部位置，保持与固定种子 (?seed=) 的随机数序列一致
     for (var i = 0; i < starCount; i++) {
         var i3 = i * 3;
-        var radius = 600 + random() * 800;
+        var radius = 1800 + random() * 800;
         var theta = random() * Math.PI * 2;
         var phi = Math.acos(2 * random() - 1);
 
@@ -57,7 +58,7 @@ function createStarField() {
     starsGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
     var starsMaterial = new THREE.PointsMaterial({
-        size: 1.35,
+        size: 2.8,
         map: makeStarSpriteTexture(),
         vertexColors: true,
         transparent: true,
@@ -67,6 +68,7 @@ function createStarField() {
     });
 
     state.starField = new THREE.Points(starsGeometry, starsMaterial);
+    state.starField.frustumCulled = false;
     state.scene.add(state.starField);
 }
 

@@ -1,5 +1,5 @@
 // 手势识别模块：MediaPipe GestureRecognizer（关键点 + 官方手势类别/分数），手势状态由纯逻辑模块处理。
-// MediaPipe 运行时（vision_bundle + wasm + 模型，约 17.6MB）仅在用户启用手势时动态加载。
+// MediaPipe 运行时（vision_bundle + wasm + 模型，约 17.8MB）仅在用户启用手势时动态加载。
 import * as Core from './gesture-core.js';
 
 const WASM_URL = './vendor/mediapipe/package/wasm';
@@ -23,7 +23,14 @@ const intervalMs = positiveNumber(params.get('interval'), 36);
 const minCutOff = positiveNumber(params.get('mincutoff'), 0.6);
 const beta = nonNegativeNumber(params.get('beta'), 2.0);
 const edgeThreshold = nonNegativeNumber(params.get('edge'), 0.9);
-const resolution = parseResolution(params.get('res') || '640x480');
+const isCoarsePointer = (() => {
+    try {
+        return Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    } catch (e) {
+        return false;
+    }
+})();
+const resolution = parseResolution(params.get('res') || (isCoarsePointer ? '480x360' : '640x480'));
 
 const holdOverride = params.has('hold') ? nonNegativeNumber(params.get('hold'), 75) : null;
 const holds = holdOverride === null
@@ -32,6 +39,7 @@ const holds = holdOverride === null
         fist: 75,
         open: 75,
         point: 75,
+        retreat: 75,
         two: 130,
         thumbsUp: 180,
         unknown: 55
@@ -40,6 +48,7 @@ const holds = holdOverride === null
         default: holdOverride,
         fist: holdOverride,
         point: holdOverride,
+        retreat: holdOverride,
         two: holdOverride,
         open: holdOverride,
         thumbsUp: holdOverride,
@@ -58,9 +67,15 @@ function nonNegativeNumber(value, fallback) {
 
 function parseResolution(value) {
     const match = /^\s*(\d+)\s*x\s*(\d+)\s*$/i.exec(value);
-    if (!match) return { width: 640, height: 480 };
+    if (!match) return isCoarsePointer ? { width: 480, height: 360 } : { width: 640, height: 480 };
     return { width: Math.max(1, Number(match[1])), height: Math.max(1, Number(match[2])) };
 }
+
+function round2(v) {
+    return Math.round(v * 100) / 100;
+}
+
+const autoRangeOut = { x: 1, y: 1 };
 
 window.gestureState = {
     ready: false,
@@ -72,6 +87,9 @@ window.gestureState = {
     palmY: 0,
     pinchDistance: 0,
     edge: false,
+    lowLight: false,
+    retainSession: false,
+    twoStepDir: 1,
     palmFront: 1,
     autoRange: null,
     seq: 0,
@@ -101,7 +119,8 @@ let gestureWorker = null;
 let pendingInitWorker = null;
 let mainLoadAbortController = null;
 let loadProgressPercent = null;
-let workerBusy = false;
+let workerInFlight = 0;
+let workerIdleTimer = null;
 let lastMainTimestamp = 0;
 let modelPromise = null;
 let running = false;
@@ -112,7 +131,8 @@ let enableRequestId = 0;
 let pausedForVisibility = false;   // 页面切到后台时暂停检测（保留摄像头）
 let releasedForVisibility = false; // 后台超过阈值后已释放摄像头（隐私/省电）
 let visibilityTimer = null;
-let effectiveInterval = intervalMs; // 自适应检测间隔（ms），运行时按推理耗时调整
+let effectiveInterval = intervalMs; // 自适应检测间隔（ms），运行时按空闲态、渲染帧率与推理耗时调整
+let renderFpsLow = false;
 let lastDetectAt = 0;
 let lastVideoMediaTime = -1;
 let lastSampleAt = null;
@@ -123,11 +143,31 @@ let lastStatusVars = null;
 let confirmedHands = 0;
 let pendingHands = 0;
 let pendingHandsCount = 0;
-let previousPalm = null;
+const previousPalmObj = { x: 0, y: 0 };
+let hasPreviousPalm = false;
 let previousHands = 0;
+let prevFilteredPinch = 0;
 let noHandSince = null;
-const NO_HAND_GRACE_MS = 120; // 短暂丢手宽容窗口：过滤运动模糊单帧断连，撤手 120ms 干脆停下
-const MICRO_DEADZONE = 0.0015; // 归一化微死区：彻底消除静止悬空时的呼吸微抖
+let idleSinceMs = null;
+let lastSingleHandLabel = null;
+const lastSingleNormObj = { x: 0, y: 0 };
+let hasLastSingleNorm = false;
+let lastSwipeLeftAt = -9999;
+let lastSwipeRightAt = -9999;
+
+// 16×12 极低开销环境亮度采样器（每 2 秒采样一次估算环境暗光）
+let lightCanvas = null;
+let lightCtx = null;
+let lastLightCheckAt = 0;
+
+const NO_HAND_GRACE_MS = 150;       // 第一层运动急停宽容：150ms 内冻结位移但保持手势追踪不断连
+const SESSION_RETAIN_MS = 1800;     // 第二层会话保活窗口：1800ms 内保留 AutoRange 标定与 retainSession 标志
+const IDLE_THROTTLE_AFTER_MS = 2500;// 无手超过 2.5s 自动降频至 ~7 FPS 低功耗守候
+const IDLE_INTERVAL_MS = 140;
+const LOW_FPS_INTERVAL_MS = 55;
+const WORKER_IDLE_DISPOSE_MS = 60000;
+const MICRO_DEADZONE = 0.0015;      // 归一化微死区：彻底消除静止悬空时的呼吸微抖
+const SINGLE_HAND_JUMP_LIMIT = 0.35;
 
 const palmXFilter = new Core.OneEuroFilter({ freq: 28, minCutOff, beta });
 const palmYFilter = new Core.OneEuroFilter({ freq: 28, minCutOff, beta });
@@ -136,27 +176,46 @@ const curlTracker = new Core.CurlTracker();
 const typeStabilizer = new Core.TypeStabilizer(holds);
 const pairMatcher = new Core.PairMatcher();
 const dialDetector = new Core.DialDetector();
+const swipeDetector = new Core.SwipeDetector({ minDx: 0.18, windowMs: 340, cooldownMs: 750, minSpeed: 0.65 });
 const categoryGate = new Core.CategoryGate({
     enter: 0.5,
     exit: 0.35,
     unknownTolerance: 2,
-    enterByType: { two: 0.62, thumbsUp: 0.62 }
+    enterByType: { retreat: 0.58, two: 0.62, thumbsUp: 0.62 }
 });
 const autoRangeX = new Core.AutoRange({ maxAmp: 1.6, minMove: 0.005 });
 const autoRangeY = new Core.AutoRange({ maxAmp: 1.6, minMove: 0.005 });
 let prevEdge = false;
 
+const selectedHandsBuf = [null, null];
+const selectedHandednessBuf = [null, null];
+const selectedGesturesBuf = [null, null];
+const selectedView = { hands: [], handedness: [], gestures: [] };
+
 function setStatus(key, vars) {
     lastStatusKey = key;
     lastStatusVars = vars || null;
     if (!statusEl) return;
-    const text = window.SSG_I18N.t(key, vars);
+    let text;
+    if (key === '__retreat__') {
+        const dynKey = ['gesture', 'retreat'].join('.');
+        const i18n = window.SSG_I18N;
+        const candidate = i18n && typeof i18n.t === 'function' ? i18n.t(dynKey) : dynKey;
+        if (candidate && candidate !== dynKey) {
+            text = candidate;
+        } else {
+            const isEn = i18n && typeof i18n.getLang === 'function' && i18n.getLang() === 'en';
+            text = isEn ? '🤟 Retreat → backward' : '🤟 单手后退 → 沿视线拉远';
+        }
+    } else {
+        text = window.SSG_I18N.t(key, vars);
+    }
     if (!debugMode && text === lastStatus) return;
     lastStatus = text;
     statusEl.textContent = text;
 }
 
-window.addEventListener('ssg-lang-state', function() {
+window.addEventListener('ssg-lang-state', function () {
     if (lastStatusKey) setStatus(lastStatusKey, lastStatusVars);
 });
 
@@ -199,8 +258,8 @@ function ensureElements() {
     video = video || document.getElementById('gesture-video');
     canvas = canvas || document.getElementById('gesture-canvas');
     ctx = canvas ? canvas.getContext('2d') : null;
-    if (canvas && !canvas.width) canvas.width = 640;
-    if (canvas && !canvas.height) canvas.height = 480;
+    if (canvas && (canvas.width > 240 || !canvas.width)) canvas.width = 240;
+    if (canvas && (canvas.height > 180 || !canvas.height)) canvas.height = 180;
 }
 
 function resetDisabledState() {
@@ -214,6 +273,9 @@ function resetDisabledState() {
     st.palmY = 0;
     st.pinchDistance = 0;
     st.edge = false;
+    st.lowLight = false;
+    st.retainSession = false;
+    st.twoStepDir = 1;
     st.dtMs = 0;
     st.deltaX = 0;
     st.deltaY = 0;
@@ -251,6 +313,44 @@ function cancelDetection() {
     animationFrameHandle = null;
 }
 
+function clearWorkerIdleTimer() {
+    if (workerIdleTimer !== null) {
+        clearTimeout(workerIdleTimer);
+        workerIdleTimer = null;
+    }
+}
+
+function disposeGestureEngine() {
+    clearWorkerIdleTimer();
+    abortPendingModelLoad();
+    if (gestureWorker) {
+        try { gestureWorker.postMessage({ type: 'dispose' }); } catch (e) { /* ignore */ }
+        try { gestureWorker.terminate(); } catch (e) { /* ignore */ }
+        gestureWorker = null;
+    }
+    if (gestureRecognizer) {
+        try {
+            if (typeof gestureRecognizer.close === 'function') gestureRecognizer.close();
+        } catch (e) { /* ignore */ }
+        gestureRecognizer = null;
+    }
+    workerInFlight = 0;
+    modelPromise = null;
+    window.gestureState.ready = false;
+    window.gestureState.backend = 'none';
+}
+
+function scheduleIdleDispose(delayMs = WORKER_IDLE_DISPOSE_MS) {
+    clearWorkerIdleTimer();
+    if (!gestureWorker && !gestureRecognizer) return;
+    workerIdleTimer = setTimeout(() => {
+        workerIdleTimer = null;
+        if (!running && !enablePromise) {
+            disposeGestureEngine();
+        }
+    }, delayMs);
+}
+
 function storedPreference() {
     try {
         return localStorage.getItem('ssg-gesture');
@@ -269,7 +369,7 @@ function savePreference(value) {
     }
 }
 
-function resetTracking() {
+function resetStrokeTracking() {
     palmXFilter.reset();
     palmYFilter.reset();
     pinchFilter.reset();
@@ -277,19 +377,37 @@ function resetTracking() {
     typeStabilizer.reset();
     pairMatcher.reset();
     dialDetector.reset();
+    swipeDetector.reset();
     categoryGate.reset();
+    prevEdge = false;
+    hasPreviousPalm = false;
+    previousHands = 0;
+    prevFilteredPinch = 0;
+    lastSingleHandLabel = null;
+    hasLastSingleNorm = false;
+}
+
+function resetTracking() {
+    resetStrokeTracking();
     autoRangeX.reset();
     autoRangeY.reset();
-    prevEdge = false;
-    previousPalm = null;
-    previousHands = 0;
     noHandSince = null;
+    idleSinceMs = null;
 }
 
 function handConfidence(handedness, index) {
-    const categories = handedness?.[index] || [];
-    const scores = categories.map((item) => Number(item.score)).filter(Number.isFinite);
-    return scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : 0;
+    const categories = handedness?.[index];
+    if (!categories || !categories.length) return 0;
+    let sum = 0;
+    let valid = 0;
+    for (let i = 0; i < categories.length; i++) {
+        const score = Number(categories[i].score);
+        if (Number.isFinite(score)) {
+            sum += score;
+            valid++;
+        }
+    }
+    return valid ? sum / valid : 0;
 }
 
 function averageConfidence(handedness, count) {
@@ -304,12 +422,81 @@ function statusFor(type, hands) {
     if (type === 'fist') return 'gesture.fist';
     if (type === 'open') return 'gesture.open';
     if (type === 'point') return 'gesture.point';
+    if (type === 'retreat') return '__retreat__';
     if (type === 'two') return 'gesture.two';
     if (type === 'thumbsUp') return 'gesture.thumbsUp';
     return 'gesture.unknown';
 }
 
-function resetOutputForNoHand(st) {
+// 前景主控手筛选：双检出时若次手尺度远小于前景主手（<0.55，如旁观者）或处于边缘/低置信度（<0.65），自动过滤次手
+function selectEffectiveHands(rawHands, rawHandedness, rawGestures) {
+    if (!rawHands || rawHands.length === 0) {
+        selectedView.hands.length = 0;
+        selectedView.handedness.length = 0;
+        selectedView.gestures.length = 0;
+        return selectedView;
+    }
+    if (rawHands.length === 1) {
+        selectedHandsBuf[0] = rawHands[0];
+        selectedHandednessBuf[0] = rawHandedness ? rawHandedness[0] : null;
+        selectedGesturesBuf[0] = rawGestures ? rawGestures[0] : null;
+        selectedView.hands = selectedHandsBuf.slice(0, 1);
+        selectedView.handedness = selectedHandednessBuf.slice(0, 1);
+        selectedView.gestures = selectedGesturesBuf.slice(0, 1);
+        return selectedView;
+    }
+
+    let priIdx = 0;
+    let priScale = Core.handScale(rawHands[0]);
+    for (let i = 1; i < rawHands.length; i++) {
+        const sc = Core.handScale(rawHands[i]);
+        if (sc > priScale) {
+            priScale = sc;
+            priIdx = i;
+        }
+    }
+
+    let secIdx = -1;
+    let bestSecScale = 0;
+    for (let i = 0; i < rawHands.length; i++) {
+        if (i === priIdx) continue;
+        const lm = rawHands[i];
+        const sc = Core.handScale(lm);
+        const conf = handConfidence(rawHandedness, i);
+        const palm = lm[Core.IDX.PALM];
+        const norm = Core.toScreenNorm(palm.x, palm.y, true);
+        const nearOuterEdge = Math.abs(norm.x) > 0.92 || Math.abs(norm.y) > 0.92;
+        if (sc >= priScale * 0.55 && conf >= 0.65 && !nearOuterEdge && sc > bestSecScale) {
+            bestSecScale = sc;
+            secIdx = i;
+        }
+    }
+
+    if (secIdx < 0) {
+        selectedHandsBuf[0] = rawHands[priIdx];
+        selectedHandednessBuf[0] = rawHandedness ? rawHandedness[priIdx] : null;
+        selectedGesturesBuf[0] = rawGestures ? rawGestures[priIdx] : null;
+        selectedView.hands = selectedHandsBuf.slice(0, 1);
+        selectedView.handedness = selectedHandednessBuf.slice(0, 1);
+        selectedView.gestures = selectedGesturesBuf.slice(0, 1);
+        return selectedView;
+    }
+
+    const first = Math.min(priIdx, secIdx);
+    const second = Math.max(priIdx, secIdx);
+    selectedHandsBuf[0] = rawHands[first];
+    selectedHandsBuf[1] = rawHands[second];
+    selectedHandednessBuf[0] = rawHandedness ? rawHandedness[first] : null;
+    selectedHandednessBuf[1] = rawHandedness ? rawHandedness[second] : null;
+    selectedGesturesBuf[0] = rawGestures ? rawGestures[first] : null;
+    selectedGesturesBuf[1] = rawGestures ? rawGestures[second] : null;
+    selectedView.hands = selectedHandsBuf;
+    selectedView.handedness = selectedHandednessBuf;
+    selectedView.gestures = selectedGesturesBuf;
+    return selectedView;
+}
+
+function resetOutputForNoHand(st, retainCalibration) {
     st.enabled = false;
     st.hands = 0;
     st.gestureType = 'unknown';
@@ -318,15 +505,20 @@ function resetOutputForNoHand(st) {
     st.palmY = 0;
     st.pinchDistance = 0;
     st.edge = false;
+    st.retainSession = Boolean(retainCalibration);
     st.deltaX = 0;
     st.deltaY = 0;
     st.pinch = false;
     st.confidence = 0;
     st.modelCategory = null;
     st.palmFront = 1;
-    st.autoRange = null;
+    if (!retainCalibration) {
+        st.autoRange = null;
+        autoRangeX.reset();
+        autoRangeY.reset();
+    }
     st.debug = debugMode ? { curls: [false, false, false, false], ratios: [0, 0, 0, 0], rawX: 0, rawY: 0 } : null;
-    resetTracking();
+    resetStrokeTracking();
     confirmedHands = 0;
     pendingHands = 0;
     pendingHandsCount = 0;
@@ -359,11 +551,38 @@ function updateHandCount(rawCount) {
     confirmedHands = count;
     pendingHands = 0;
     pendingHandsCount = 0;
-    resetTracking();
+    resetStrokeTracking();
     return { confirmed: confirmedHands, waiting: false };
 }
 
-function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
+function sampleLowLight(nowMs) {
+    if (!video || video.readyState < 2 || nowMs - lastLightCheckAt < 2000) return;
+    lastLightCheckAt = nowMs;
+    try {
+        if (!lightCanvas) {
+            lightCanvas = document.createElement('canvas');
+            lightCanvas.width = 16;
+            lightCanvas.height = 12;
+            lightCtx = lightCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        if (!lightCtx) return;
+        lightCtx.drawImage(video, 0, 0, 16, 12);
+        const data = lightCtx.getImageData(0, 0, 16, 12).data;
+        let sum = 0;
+        const pixels = data.length >> 2;
+        for (let i = 0; i < data.length; i += 4) {
+            sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+        }
+        const avgLuma = pixels > 0 ? sum / pixels : 128;
+        const st = window.gestureState;
+        if (!st.lowLight && avgLuma < 42) st.lowLight = true;
+        else if (st.lowLight && avgLuma > 52) st.lowLight = false;
+    } catch (e) {
+        // 忽略受限流像素读取异常
+    }
+}
+
+function processResults(rawHands, rawHandedness, nowMs, detectionElapsed, rawGestures) {
     const st = window.gestureState;
     const previousSampleAt = lastSampleAt;
     lastSampleAt = nowMs;
@@ -379,21 +598,34 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         st.detectFps = st.detectFps ? st.detectFps * 0.8 + sampleRate * 0.2 : sampleRate;
     }
 
+    const filtered = selectEffectiveHands(rawHands, rawHandedness, rawGestures);
+    const hands = filtered.hands;
+    const handedness = filtered.handedness;
+    const gestures = filtered.gestures;
+
     if (!hands.length) {
-        // 短暂丢手宽容：180ms 内冻结位移但保留滤波器与分类器状态，防止快移掉帧重头预热
-        if (confirmedHands > 0) {
-            if (noHandSince === null) noHandSince = nowMs;
-            if (nowMs - noHandSince < NO_HAND_GRACE_MS) {
-                st.deltaX = 0;
-                st.deltaY = 0;
-                return;
-            }
+        if (idleSinceMs === null) idleSinceMs = nowMs;
+        if (noHandSince === null) noHandSince = nowMs;
+        const missingMs = nowMs - noHandSince;
+        // 第一层（150ms）：运动急停但保留滤波器与分类器状态，过滤挥手单帧模糊
+        if (confirmedHands > 0 && missingMs < NO_HAND_GRACE_MS) {
+            st.deltaX = 0;
+            st.deltaY = 0;
+            return;
         }
-        updateHandCount(0);
-        resetOutputForNoHand(st);
+        // 第二层（150ms ~ 1800ms）：退出激活输出但保留 AutoRange 幅度标定与 retainSession 标志
+        const retainCalibration = missingMs < SESSION_RETAIN_MS;
+        if (confirmedHands > 0 || st.enabled || (st.retainSession && !retainCalibration)) {
+            updateHandCount(0);
+            resetOutputForNoHand(st, retainCalibration);
+        }
         return;
     }
+
     noHandSince = null;
+    idleSinceMs = null;
+    st.retainSession = true;
+
     const countState = updateHandCount(hands.length);
     if (countState.waiting) {
         st.deltaX = 0;
@@ -407,29 +639,47 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
     const count = countState.confirmed;
     st.enabled = true;
     st.hands = count;
-    st.confidence = averageConfidence(handedness, hands.length);
+    st.confidence = averageConfidence(handedness, count);
     let rawX = 0;
     let rawY = 0;
     let rawPinchDistance = 0;
-    let curls = [false, false, false, false];
-    let ratios = [0, 0, 0, 0];
+    let curls = null;
+    let ratios = null;
     let pair = null;
+    let vTiltX = 0;
+
     if (count === 1) {
         const lm = hands[0];
         const palm = lm[Core.IDX.PALM];
-        rawX = palm.x * 2 - 1;
-        rawY = -(palm.y * 2 - 1);
+        const norm = Core.toScreenNorm(palm.x, palm.y, true);
+        rawX = norm.x;
+        rawY = norm.y;
+
+        // 单手左右手切换或单帧跨屏跳变（>0.35）时自动重置滤波器与前帧基准，消除换手甩镜头
+        const handLabel = handedness?.[0]?.[0]?.categoryName || null;
+        const labelFlipped = Boolean(lastSingleHandLabel && handLabel && handLabel !== lastSingleHandLabel);
+        const jumped = hasLastSingleNorm && Math.hypot(rawX - lastSingleNormObj.x, rawY - lastSingleNormObj.y) > SINGLE_HAND_JUMP_LIMIT;
+        if (labelFlipped || jumped) {
+            palmXFilter.reset();
+            palmYFilter.reset();
+            hasPreviousPalm = false;
+        }
+        lastSingleHandLabel = handLabel;
+        lastSingleNormObj.x = rawX;
+        lastSingleNormObj.y = rawY;
+        hasLastSingleNorm = true;
+
         const curlResult = curlTracker.update(lm);
         curls = curlResult.curls;
         ratios = curlResult.ratios;
         const categories = Array.isArray(gestures) ? gestures[0] || [] : [];
         let best = null;
-        for (const item of categories) {
+        for (let ci = 0; ci < categories.length; ci++) {
+            const item = categories[ci];
             if (!best || (Number(item.score) || 0) > (Number(best.score) || 0)) best = item;
         }
         const category = best && best.categoryName ? best.categoryName : 'None';
         const score = best ? Number(best.score) || 0 : 0;
-        // 官方模型优先 + 几何弯曲分类器混合兜底（仅当手部存在置信度 >= 0.75 时兜底连续操控手势）
         const handConf = handConfidence(handedness, 0);
         const hybrid = Core.hybridClassify(lm, curls, category, score, {
             fallbackThreshold: 0.5,
@@ -442,15 +692,24 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
         st.gestureType = typeStabilizer.update(type, nowMs);
         st.pinch = false;
         st.pinchDistance = 0;
+
+        // 计算镜像空间内食指/中指指尖中心相对手腕的水平倾角，辅助 ✌️ 左右双向切星
+        const tipMidMirroredX = 1 - (lm[Core.IDX.INDEX_TIP].x + lm[Core.IDX.MIDDLE_TIP].x);
+        const wristMirroredX = 1 - lm[Core.IDX.WRIST].x * 2;
+        vTiltX = (tipMidMirroredX - wristMirroredX) / Math.max(0.05, Core.handScale2D(lm) * 2);
     } else {
+        hasLastSingleNorm = false;
+        lastSingleHandLabel = null;
         pair = pairMatcher.match(hands, handedness);
         if (pair) {
             const leftPalm = hands[pair.left][Core.IDX.PALM];
             const rightPalm = hands[pair.right][Core.IDX.PALM];
-            rawX = ((leftPalm.x + rightPalm.x) / 2) * 2 - 1;
-            rawY = -(((leftPalm.y + rightPalm.y) / 2) * 2 - 1);
-            const scale = (Core.handScale(hands[pair.left]) + Core.handScale(hands[pair.right])) / 2;
-            rawPinchDistance = Core.dist3(leftPalm, rightPalm) / scale;
+            const norm = Core.toScreenNorm((leftPalm.x + rightPalm.x) * 0.5, (leftPalm.y + rightPalm.y) * 0.5, true);
+            rawX = norm.x;
+            rawY = norm.y;
+            // 双手间距改用 2D 屏幕距离，彻底剔除单目 z 深度噪点
+            const scale2D = (Core.handScale2D(hands[pair.left]) + Core.handScale2D(hands[pair.right])) * 0.5;
+            rawPinchDistance = Core.dist2(leftPalm, rightPalm) / scale2D;
         }
         st.gestureType = 'unknown';
         st.isFist = false;
@@ -461,84 +720,206 @@ function processResults(hands, handedness, nowMs, detectionElapsed, gestures) {
     const filteredX = palmXFilter.filter(rawX, nowMs);
     const filteredY = palmYFilter.filter(rawY, nowMs);
     const filteredPinch = count === 2 ? pinchFilter.filter(rawPinchDistance, nowMs) : 0;
-    // 活动范围自适应：仅在有效移动时更新样本窗口，避免静止停手后窗口坍缩把噪点放大
-    const ampX = autoRangeX.update(filteredX);
-    const ampY = autoRangeY.update(filteredY);
-    let rawDeltaX = previousHands === count && previousPalm ? filteredX - previousPalm.x : 0;
-    let rawDeltaY = previousHands === count && previousPalm ? filteredY - previousPalm.y : 0;
+
+    // 仅在单手握拳施力期更新各向同性量程样本，避免张掌大幅回程污染抓转增益或 X/Y 各向异性畸变
+    let ampX = autoRangeX.amp || 1;
+    let ampY = autoRangeY.amp || 1;
+    if (count === 1 && st.gestureType === 'fist') {
+        ampX = autoRangeX.update(filteredX);
+        ampY = autoRangeY.update(filteredY);
+    }
+    const isoAmp = (ampX + ampY) * 0.5;
+
+    let rawDeltaX = previousHands === count && hasPreviousPalm ? filteredX - previousPalmObj.x : 0;
+    let rawDeltaY = previousHands === count && hasPreviousPalm ? filteredY - previousPalmObj.y : 0;
     if (Math.abs(rawDeltaX) < MICRO_DEADZONE) rawDeltaX = 0;
     if (Math.abs(rawDeltaY) < MICRO_DEADZONE) rawDeltaY = 0;
+
+    // 叠加慢速微调降敏与快移加速曲线（Pointer Ballistics）
+    const dtSec = Math.max(0.01, st.dtMs / 1000);
+    const palmSpeed = Math.hypot(rawDeltaX, rawDeltaY) / dtSec;
+    const gain = isoAmp * Core.pointerBallistics(palmSpeed);
+
+    if (count === 1) {
+        const swipe = swipeDetector.update(filteredX, filteredY, nowMs);
+        if (swipe.dir !== 0) {
+            st.swipe = (st.swipe || 0) + 1;
+            st.swipeDir = swipe.dir;
+            if (swipe.dir < 0) lastSwipeLeftAt = nowMs;
+            else lastSwipeRightAt = nowMs;
+        }
+        if (nowMs - lastSwipeLeftAt < 420 && lastSwipeLeftAt > lastSwipeRightAt) {
+            st.twoStepDir = -1;
+        } else if (nowMs - lastSwipeRightAt < 420) {
+            st.twoStepDir = 1;
+        } else {
+            st.twoStepDir = vTiltX < -0.22 ? -1 : 1;
+        }
+    }
+
     st.palmX = filteredX;
     st.palmY = filteredY;
     st.pinchDistance = filteredPinch;
     st.isFist = st.gestureType === 'fist';
     st.edge = Math.abs(filteredX) > edgeThreshold || Math.abs(filteredY) > edgeThreshold;
     const facing = count === 1 ? Core.palmFacing(hands[0]) : 1;
-    st.palmFront = Number(facing.toFixed(2));
-    st.autoRange = { x: Number(ampX.toFixed(2)), y: Number(ampY.toFixed(2)) };
+    st.palmFront = round2(facing);
+    autoRangeOut.x = round2(isoAmp);
+    autoRangeOut.y = autoRangeOut.x;
+    st.autoRange = autoRangeOut;
+
     const leaveEdge = prevEdge && !st.edge;
     prevEdge = st.edge;
-    // 握拳抓转不挑掌心法线角度，仅在画幅最外缘死区与离边首帧冻结增量
     const rotationBlocked = st.edge || leaveEdge;
-    st.deltaX = rotationBlocked ? 0 : Core.clamp(rawDeltaX * ampX, -0.2, 0.2);
-    st.deltaY = rotationBlocked ? 0 : Core.clamp(rawDeltaY * ampY, -0.2, 0.2);
-    previousPalm = { x: filteredX, y: filteredY };
+    st.deltaX = rotationBlocked ? 0 : Core.clamp(rawDeltaX * gain, -0.2, 0.2);
+    st.deltaY = rotationBlocked ? 0 : Core.clamp(rawDeltaY * gain, -0.2, 0.2);
+
+    previousPalmObj.x = filteredX;
+    previousPalmObj.y = filteredY;
+    hasPreviousPalm = true;
     previousHands = count;
+
     if (count === 2 && pair) {
         const leftPalm = hands[pair.left][Core.IDX.PALM];
         const rightPalm = hands[pair.right][Core.IDX.PALM];
+        const radialRate = prevFilteredPinch > 0.05
+            ? Math.abs(filteredPinch - prevFilteredPinch) / prevFilteredPinch / dtSec
+            : 0;
+        prevFilteredPinch = filteredPinch;
         // 使用屏幕空间角度：x 取负做镜像，角度增大即屏幕顺时针。
         const angle = Math.atan2(rightPalm.y - leftPalm.y, -(rightPalm.x - leftPalm.x));
-        const dial = dialDetector.update(angle, nowMs);
+        const dial = dialDetector.update(angle, nowMs, radialRate);
         if (dial.step) {
             st.dial = (st.dial || 0) + 1;
             st.dialStep = dial.step;
         }
-    }
-    st.debug = debugMode
-        ? { curls, ratios, rawX, rawY, category: st.modelCategory, front: st.palmFront, amp: st.autoRange }
-        : null;
-    if (debugMode) {
-        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${st.backend}|${curls.map((v) => v ? '1' : '0').join('')}|${st.modelCategory}`);
     } else {
+        prevFilteredPinch = 0;
+    }
+
+    if (debugMode) {
+        const dbgCurls = curls || [false, false, false, false];
+        st.debug = { curls: dbgCurls, ratios: ratios || [0, 0, 0, 0], rawX, rawY, category: st.modelCategory, front: st.palmFront, amp: st.autoRange };
+        setStatus(`${st.gestureType}|${count}|${st.confidence.toFixed(2)}|${st.detectFps.toFixed(1)}fps/${st.detectMs.toFixed(1)}ms/itv${effectiveInterval}ms|${st.backend}|${dbgCurls.map((v) => v ? '1' : '0').join('')}|${st.modelCategory}`);
+    } else {
+        st.debug = null;
         setStatus(statusFor(st.gestureType, count));
     }
 }
 
+// 2D 骨架画布上限锁定 240×180，减少 ~86% 像素填充开销
 function syncCanvasSize() {
     if (!canvas || !video) return;
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    if (vw > 0 && vh > 0 && (canvas.width !== vw || canvas.height !== vh)) {
-        canvas.width = vw;
-        canvas.height = vh;
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const scale = Math.min(1, 240 / vw, 180 / vh);
+    const tw = Math.max(1, Math.round(vw * scale));
+    const th = Math.max(1, Math.round(vh * scale));
+    if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
     }
 }
 
-function drawLandmarks(hands) {
-    if (!ctx || !canvas) return;
-    syncCanvasSize();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    for (const lm of hands || []) drawHand(lm);
+function resolveSkeletonColor(st) {
+    if (st.edge) return '#ff6b6b';
+    if (st.hands === 2) return '#7ce7ff';
+    const type = st.gestureType;
+    if (type === 'fist' || type === 'point' || type === 'retreat') return '#ffd27b';
+    if (type === 'two' || type === 'thumbsUp') return '#7cf2c2';
+    if (type === 'open') return 'rgba(226, 236, 255, 0.62)';
+    return 'rgba(180, 196, 224, 0.42)';
 }
 
-function drawHand(lm) {
+function drawTwoHandOverlay(lmA, lmB, w, h) {
+    const pA = lmA[Core.IDX.PALM];
+    const pB = lmB[Core.IDX.PALM];
+    const ax = pA.x * w;
+    const ay = pA.y * h;
+    const bx = pB.x * w;
+    const by = pB.y * h;
+    const mx = (ax + bx) * 0.5;
+    const my = (ay + by) * 0.5;
+    const distPx = Math.hypot(bx - ax, by - ay);
+    const r = Core.clamp(distPx * 0.28, 12, 34);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(124, 231, 255, 0.72)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255, 210, 123, 0.68)';
+    ctx.beginPath();
+    ctx.arc(mx, my, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 绘制 8 个旋钮刻度短线，直观传达双手拨盘调速语义
+    for (let k = 0; k < 8; k++) {
+        const ang = (k * Math.PI) / 4;
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        ctx.beginPath();
+        ctx.moveTo(mx + c * (r - 3), my + s * (r - 3));
+        ctx.lineTo(mx + c * (r + 2), my + s * (r + 2));
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+
+function drawLandmarks(rawHands) {
+    if (!ctx || !canvas) return;
+    syncCanvasSize();
     const w = canvas.width;
     const h = canvas.height;
-    ctx.strokeStyle = '#00ff88';
-    ctx.lineWidth = 2;
+    ctx.clearRect(0, 0, w, h);
+    const hands = selectedView.hands && selectedView.hands.length ? selectedView.hands : rawHands;
+    if (!hands || !hands.length) return;
+
+    const st = window.gestureState;
+    if (st.edge) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 184, 77, 0.92)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(2, 2, w - 4, h - 4);
+        ctx.restore();
+    }
+
+    if (st.hands === 2 && hands.length >= 2) {
+        drawTwoHandOverlay(hands[0], hands[1], w, h);
+    }
+
+    const strokeColor = resolveSkeletonColor(st);
+    const palmColor = st.edge ? '#ff9f43' : '#ffaa00';
+    for (let hi = 0; hi < hands.length; hi++) {
+        drawHand(hands[hi], w, h, strokeColor, palmColor);
+    }
+}
+
+function drawHand(lm, w, h, strokeColor, palmColor) {
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    for (const [a, b] of Core.HAND_CONNECTIONS) {
-        ctx.moveTo(lm[a].x * w, lm[a].y * h);
-        ctx.lineTo(lm[b].x * w, lm[b].y * h);
+    for (let i = 0; i < Core.HAND_CONNECTIONS.length; i++) {
+        const pair = Core.HAND_CONNECTIONS[i];
+        const a = lm[pair[0]];
+        const b = lm[pair[1]];
+        ctx.moveTo(a.x * w, a.y * h);
+        ctx.lineTo(b.x * w, b.y * h);
     }
     ctx.stroke();
     for (let i = 0; i < lm.length; i++) {
         const x = lm[i].x * w;
         const y = lm[i].y * h;
-        ctx.fillStyle = i === Core.IDX.PALM ? '#ffaa00' : '#00ff88';
+        const isPalm = i === Core.IDX.PALM;
+        ctx.fillStyle = isPalm ? palmColor : strokeColor;
         ctx.beginPath();
-        ctx.arc(x, y, i === Core.IDX.PALM ? 6 : 3, 0, Math.PI * 2);
+        ctx.arc(x, y, isPalm ? 4.2 : 2.1, 0, Math.PI * 2);
         ctx.fill();
     }
 }
@@ -566,22 +947,30 @@ function scheduleDetection() {
     }
 }
 
-// 自适应检测间隔：Worker 模式下由 workerBusy 背压自然满速运行（25~30 FPS），不再因推理 >12ms 误锁 10 FPS；
-// 仅主线程回退模式下按耗时放宽间隔，保住 Three.js 渲染帧率。
+// 自适应检测间隔：
+// 1) 无手超过 2.5s 自动放宽至 140ms（~7 FPS 低功耗守候），检出手当帧立即切回满速；
+// 2) 主场景渲染 FPS < 42 时联动放宽至 55ms，礼让共享移动 GPU；
+// 3) 主线程回退模式下按推理耗时自适应调节。
 let detectSampleCount = 0;
-function adaptInterval() {
-    if (gestureWorker) {
-        effectiveInterval = intervalMs;
+function adaptInterval(nowMs) {
+    const activeTarget = renderFpsLow ? Math.max(intervalMs, LOW_FPS_INTERVAL_MS) : intervalMs;
+    if (confirmedHands === 0 && idleSinceMs !== null && nowMs - idleSinceMs >= IDLE_THROTTLE_AFTER_MS) {
+        effectiveInterval = Math.max(activeTarget, IDLE_INTERVAL_MS);
         return;
     }
+    if (gestureWorker) {
+        effectiveInterval = activeTarget;
+        return;
+    }
+    if (effectiveInterval > 80) effectiveInterval = activeTarget;
     detectSampleCount++;
-    if (detectSampleCount < 20) return; // 跳过模型预热期的耗时尖峰，避免无谓放宽
+    if (detectSampleCount < 20) return;
     const detectMs = window.gestureState.detectMs;
     if (!detectMs) return;
     if (detectMs > 18) {
-        effectiveInterval = Math.min(80, effectiveInterval + 4);
-    } else if (detectMs < 12 && effectiveInterval > intervalMs) {
-        effectiveInterval = Math.max(intervalMs, effectiveInterval - 4);
+        effectiveInterval = Math.min(80, Math.max(activeTarget, effectiveInterval + 4));
+    } else if (detectMs < 12 && effectiveInterval > activeTarget) {
+        effectiveInterval = Math.max(activeTarget, effectiveInterval - 4);
     }
 }
 
@@ -589,7 +978,7 @@ function handleDetectionOutput(landmarks, handedness, gestures, timestampMs, ela
     processResults(landmarks, handedness, timestampMs, elapsedMs, gestures);
     drawLandmarks(landmarks);
     consecutiveErrors = 0;
-    adaptInterval();
+    adaptInterval(timestampMs);
 }
 
 function handleDetectionError() {
@@ -603,22 +992,25 @@ function detectFrame() {
     const now = performance.now();
     if (now - lastDetectAt < effectiveInterval) return;
 
+    sampleLowLight(now);
+
     if (gestureWorker) {
-        if (workerBusy) return;
-        workerBusy = true;
+        if (workerInFlight >= 1) return;
+        const sessionId = enableRequestId;
+        workerInFlight++;
         lastDetectAt = now;
         createImageBitmap(video)
             .then((bitmap) => {
-                if (!running || pausedForVisibility || !gestureWorker) {
+                if (!running || pausedForVisibility || !gestureWorker || sessionId !== enableRequestId) {
                     if (typeof bitmap.close === 'function') bitmap.close();
-                    workerBusy = false;
+                    workerInFlight = Math.max(0, workerInFlight - 1);
                     return;
                 }
-                gestureWorker.postMessage({ type: 'detect', bitmap, timestampMs: now }, [bitmap]);
+                gestureWorker.postMessage({ type: 'detect', sessionId, bitmap, timestampMs: now }, [bitmap]);
             })
             .catch(() => {
-                workerBusy = false;
-                handleDetectionError();
+                workerInFlight = Math.max(0, workerInFlight - 1);
+                if (sessionId === enableRequestId) handleDetectionError();
             });
         return;
     }
@@ -653,6 +1045,7 @@ function loadVisionApi() {
     return visionApiPromise;
 }
 
+// 单缓冲预分配流式读取：省去 chunks[] 合并时的双倍内存峰值
 async function fetchBufferWithProgress(url, expectedBytes, signal, onBytes) {
     const response = await fetch(url, signal ? { signal } : undefined);
     if (!response.ok) throw new Error(`HTTP ${response.status} loading ${url}`);
@@ -661,16 +1054,24 @@ async function fetchBufferWithProgress(url, expectedBytes, signal, onBytes) {
         onBytes(buf.byteLength);
         return buf;
     }
+    const headerLen = response.headers ? Number(response.headers.get('content-length')) : 0;
+    const initialCap = Math.max(1024, expectedBytes || 0, Number.isFinite(headerLen) ? headerLen : 0);
+    let buffer = new Uint8Array(initialCap);
     const reader = response.body.getReader();
-    const chunks = [];
     let received = 0;
     let lastReport = 0;
     while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (value && value.byteLength) {
-            chunks.push(value);
-            received += value.byteLength;
+            const needed = received + value.byteLength;
+            if (needed > buffer.byteLength) {
+                const grown = new Uint8Array(Math.max(needed, Math.ceil(buffer.byteLength * 1.25)));
+                grown.set(buffer.subarray(0, received), 0);
+                buffer = grown;
+            }
+            buffer.set(value, received);
+            received = needed;
             const now = performance.now();
             if (now - lastReport >= 70) {
                 lastReport = now;
@@ -678,14 +1079,8 @@ async function fetchBufferWithProgress(url, expectedBytes, signal, onBytes) {
             }
         }
     }
-    const merged = new Uint8Array(received);
-    let offset = 0;
-    for (let i = 0; i < chunks.length; i++) {
-        merged.set(chunks[i], offset);
-        offset += chunks[i].byteLength;
-    }
     onBytes(expectedBytes);
-    return merged;
+    return received === buffer.byteLength ? buffer : buffer.subarray(0, received);
 }
 
 function abortPendingModelLoad() {
@@ -698,6 +1093,7 @@ function abortPendingModelLoad() {
         try { mainLoadAbortController.abort(); } catch (e) { /* ignore */ }
         mainLoadAbortController = null;
     }
+    window.__ssgGestureDownloading = false;
     modelPromise = null;
     loadProgressPercent = null;
 }
@@ -711,7 +1107,6 @@ async function createGestureRecognizer(vision, GestureRecognizer, modelAssetBuff
         minHandDetectionConfidence: 0.55,
         minHandPresenceConfidence: 0.5,
         minTrackingConfidence: 0.38,
-        // 阈值放低到 0.35，由 CategoryGate 分级执行 0.50（连续）/ 0.62（离散）滞回
         cannedGesturesClassifierOptions: { scoreThreshold: 0.35 }
     });
     if (forceCpu) return GestureRecognizer.createFromOptions(vision, options('CPU'));
@@ -771,22 +1166,22 @@ function initGestureWorker() {
                 return;
             }
             if (msg.type === 'detect-ok') {
-                workerBusy = false;
-                if (!running || pausedForVisibility) return;
+                workerInFlight = Math.max(0, workerInFlight - 1);
+                if (!running || pausedForVisibility || msg.sessionId !== enableRequestId) return;
                 handleDetectionOutput(msg.landmarks, msg.handedness, msg.gestures, msg.timestampMs, msg.elapsedMs);
                 return;
             }
             if (msg.type === 'detect-error') {
-                workerBusy = false;
-                if (!running || pausedForVisibility) return;
+                workerInFlight = Math.max(0, workerInFlight - 1);
+                if (!running || pausedForVisibility || msg.sessionId !== enableRequestId) return;
                 handleDetectionError();
             }
         };
         worker.onerror = (err) => {
-            workerBusy = false;
+            workerInFlight = 0;
             if (!settled) {
                 finishError(err || new Error('Gesture worker script error'));
-            } else {
+            } else if (running && !pausedForVisibility) {
                 handleDetectionError();
             }
         };
@@ -798,54 +1193,61 @@ function loadModel() {
     if (gestureRecognizer || gestureWorker) return Promise.resolve();
     if (!modelPromise) {
         modelPromise = (async () => {
-            reportModelProgress(1);
-            if (allowWorker) {
-                try {
-                    gestureWorker = await initGestureWorker();
-                    window.gestureState.backend = 'worker';
-                    window.gestureState.ready = true;
-                    return;
-                } catch (workerError) {
-                    if (!enablePromise) throw workerError;
-                    console.warn('手势 Worker 初始化失败，自动回退主线程推理:', workerError);
-                    gestureWorker = null;
-                }
-            }
-            const controller = typeof AbortController === 'function' ? new AbortController() : null;
-            mainLoadAbortController = controller;
-            const signal = controller ? controller.signal : undefined;
-            let wasmLoaded = 0;
-            let modelLoaded = 0;
-            const updateMainProgress = () => {
-                const ratio = Math.min(1, (wasmLoaded + modelLoaded) / TOTAL_EXPECTED_BYTES);
-                reportModelProgress(Math.max(1, Math.min(98, Math.round(ratio * 98))));
-            };
-            let wasmBlobUrl = null;
+            window.__ssgGestureDownloading = true;
             try {
-                const [visionApi, wasmBytes, modelBytes] = await Promise.all([
-                    loadVisionApi(),
-                    fetchBufferWithProgress(WASM_BINARY_URL, WASM_EXPECTED_BYTES, signal, (n) => {
-                        wasmLoaded = n;
-                        updateMainProgress();
-                    }),
-                    fetchBufferWithProgress(GESTURE_MODEL_URL, MODEL_EXPECTED_BYTES, signal, (n) => {
-                        modelLoaded = n;
-                        updateMainProgress();
-                    }),
-                ]);
-                reportModelProgress(99);
-                wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
-                const visionFileset = {
-                    wasmLoaderPath: WASM_LOADER_URL || `${WASM_URL}/vision_wasm_internal.js`,
-                    wasmBinaryPath: wasmBlobUrl,
+                reportModelProgress(1);
+                if (allowWorker) {
+                    try {
+                        gestureWorker = await initGestureWorker();
+                        window.gestureState.backend = 'worker';
+                        window.gestureState.ready = true;
+                        return;
+                    } catch (workerError) {
+                        if (!enablePromise) throw workerError;
+                        console.warn('手势 Worker 初始化失败，自动回退主线程推理:', workerError);
+                        gestureWorker = null;
+                    }
+                }
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                mainLoadAbortController = controller;
+                const signal = controller ? controller.signal : undefined;
+                let wasmLoaded = 0;
+                let modelLoaded = 0;
+                const updateMainProgress = () => {
+                    const ratio = Math.min(1, (wasmLoaded + modelLoaded) / TOTAL_EXPECTED_BYTES);
+                    reportModelProgress(Math.max(1, Math.min(98, Math.round(ratio * 98))));
                 };
-                gestureRecognizer = await createGestureRecognizer(visionFileset, visionApi.GestureRecognizer, modelBytes);
-                reportModelProgress(100);
-                window.gestureState.backend = 'main';
-                window.gestureState.ready = true;
+                let wasmBlobUrl = null;
+                try {
+                    let [visionApi, wasmBytes, modelBytes] = await Promise.all([
+                        loadVisionApi(),
+                        fetchBufferWithProgress(WASM_BINARY_URL, WASM_EXPECTED_BYTES, signal, (n) => {
+                            wasmLoaded = n;
+                            updateMainProgress();
+                        }),
+                        fetchBufferWithProgress(GESTURE_MODEL_URL, MODEL_EXPECTED_BYTES, signal, (n) => {
+                            modelLoaded = n;
+                            updateMainProgress();
+                        }),
+                    ]);
+                    reportModelProgress(99);
+                    wasmBlobUrl = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }));
+                    wasmBytes = null;
+                    const visionFileset = {
+                        wasmLoaderPath: WASM_LOADER_URL || `${WASM_URL}/vision_wasm_internal.js`,
+                        wasmBinaryPath: wasmBlobUrl,
+                    };
+                    gestureRecognizer = await createGestureRecognizer(visionFileset, visionApi.GestureRecognizer, modelBytes);
+                    modelBytes = null;
+                    reportModelProgress(100);
+                    window.gestureState.backend = 'main';
+                    window.gestureState.ready = true;
+                } finally {
+                    if (wasmBlobUrl) URL.revokeObjectURL(wasmBlobUrl);
+                    if (mainLoadAbortController === controller) mainLoadAbortController = null;
+                }
             } finally {
-                if (wasmBlobUrl) URL.revokeObjectURL(wasmBlobUrl);
-                if (mainLoadAbortController === controller) mainLoadAbortController = null;
+                window.__ssgGestureDownloading = false;
             }
         })().catch((error) => {
             modelPromise = null;
@@ -867,7 +1269,6 @@ async function getCameraStream() {
     try {
         return await navigator.mediaDevices.getUserMedia(requested);
     } catch (error) {
-        // 设备不接受理想参数时退回浏览器默认摄像头约束。
         console.warn('摄像头理想约束不可用，退回默认约束:', error);
         return navigator.mediaDevices.getUserMedia({ video: true });
     }
@@ -875,6 +1276,7 @@ async function getCameraStream() {
 
 async function enableGesture(reason = 'user') {
     ensureElements();
+    clearWorkerIdleTimer();
     if (running) return true;
     if (enablePromise) return enablePromise;
     pausedForVisibility = false;
@@ -925,6 +1327,9 @@ async function enableGesture(reason = 'user') {
                 return false;
             }
             loadProgressPercent = null;
+            workerInFlight = 0;
+            effectiveInterval = renderFpsLow ? Math.max(intervalMs, LOW_FPS_INTERVAL_MS) : intervalMs;
+            idleSinceMs = performance.now();
             running = true;
             window.gestureState.ready = true;
             setStatus('gesture.ready');
@@ -971,36 +1376,37 @@ function disableGesture(reason = 'user') {
     }
     cancelDetection();
     stopCamera();
-    workerBusy = false;
+    workerInFlight = 0;
     lastVideoMediaTime = -1;
     if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
     resetDisabledState();
     resetTracking();
     lastSampleAt = null;
     setStatus('gesture.off');
+    scheduleIdleDispose(WORKER_IDLE_DISPOSE_MS);
     dispatchGestureState(reason);
 }
 
-// ========== 页面可见性：后台暂停检测，长时间后台释放摄像头（隐私/省电）==========
+// ========== 页面可见性：后台暂停检测，长时间后台释放摄像头与 Worker 显存（隐私/省电）==========
 const VISIBILITY_RELEASE_MS = 60000;
 
 function pauseForVisibility() {
     if (!running) return;
+    ++enableRequestId; // 递增会话号，立即丢弃任何尚在 Worker 途中的旧帧防止切回跳变
     pausedForVisibility = true;
-    workerBusy = false;
+    workerInFlight = 0;
     cancelDetection();
-    // 清空手势状态，避免 main.js 用过期数据继续驱动相机
     resetDisabledState();
     resetTracking();
     lastSampleAt = null;
     if (visibilityTimer === null) {
-        visibilityTimer = setTimeout(function() {
+        visibilityTimer = setTimeout(function () {
             visibilityTimer = null;
             if (document.hidden && running) {
-                // 长时间后台：彻底释放摄像头轨道（熄灭指示灯），回到前台再自动恢复
                 releasedForVisibility = true;
                 running = false;
                 stopCamera();
+                disposeGestureEngine();
                 dispatchGestureState('visibility');
             }
         }, VISIBILITY_RELEASE_MS);
@@ -1014,19 +1420,28 @@ function resumeFromVisibility() {
     }
     if (releasedForVisibility) {
         releasedForVisibility = false;
-        // 自动恢复：不写 localStorage、不改变用户偏好
         enableGesture('visibility');
         return;
     }
     if (!running || !pausedForVisibility) return;
     pausedForVisibility = false;
+    idleSinceMs = performance.now();
+    effectiveInterval = renderFpsLow ? Math.max(intervalMs, LOW_FPS_INTERVAL_MS) : intervalMs;
     setStatus('gesture.ready');
     scheduleDetection();
 }
 
-document.addEventListener('visibilitychange', function() {
+document.addEventListener('visibilitychange', function () {
     if (document.hidden) pauseForVisibility();
     else resumeFromVisibility();
+});
+
+// 主场景 WebGL 上下文丢失时立即销毁手势 Worker 释放额外 WebGL2 上下文配额
+window.addEventListener('ssg-context-lost', function () {
+    if (running) {
+        disableGesture('context-lost');
+    }
+    disposeGestureEngine();
 });
 
 window.ssgGesture = {
@@ -1043,6 +1458,12 @@ window.ssgGesture = {
     },
     isReady() {
         return Boolean(gestureRecognizer || gestureWorker);
+    },
+    setRenderFpsHint(fps) {
+        const value = Number(fps);
+        if (!Number.isFinite(value) || value <= 0) return;
+        if (!renderFpsLow && value < 42) renderFpsLow = true;
+        else if (renderFpsLow && value >= 48) renderFpsLow = false;
     }
 };
 
@@ -1060,8 +1481,6 @@ function initGesture() {
         dispatchGestureState('init');
         return;
     }
-    // 首次访问不自动下载 17.6MB 模型、也不请求摄像头：由用户点击"启用手势"按需加载。
-    // 已记住开启偏好的用户（或 ?gesture=1）保持自动启用。
     if (preference !== 'on' && !forceByUrl) {
         setStatus('gesture.tapToStart');
         dispatchGestureState('init');
@@ -1071,10 +1490,8 @@ function initGesture() {
     scheduleAutoEnable();
 }
 
-// 回访用户/显式 ?gesture=1：等首屏纹理加载完成再启动摄像头与模型，避免 17.6MB 抢首屏带宽。
-// 兜底 6 秒：即使 load-done 未触发（纹理异常等）也按原逻辑启用。
+// 回访用户/显式 ?gesture=1：严格等待首屏场景贴图加载完成（ssg-load-done）后再启动，绝不抢占 3M 首屏带宽
 function scheduleAutoEnable() {
-    // 巡航模式优先：用户明确要求自动巡航时不要自动开启手势（点击手势按钮仍可切换）
     if (window.SSG && window.SSG.cruise && window.SSG.cruise.isEnabled && window.SSG.cruise.isEnabled()) return;
     if (window.__ssgSceneLoaded) {
         enableGesture('init');
@@ -1085,10 +1502,10 @@ function scheduleAutoEnable() {
         if (started) return;
         started = true;
         window.removeEventListener('ssg-load-done', start);
+        if (window.SSG && window.SSG.cruise && window.SSG.cruise.isEnabled && window.SSG.cruise.isEnabled()) return;
         enableGesture('init');
     };
     window.addEventListener('ssg-load-done', start, { once: true });
-    setTimeout(start, 6000);
 }
 
 initGesture();

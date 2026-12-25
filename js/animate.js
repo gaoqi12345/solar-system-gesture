@@ -1,20 +1,46 @@
+import * as THREE from 'three';
 import {state} from './state.js';
 import {SUN_RADIUS, clampNum} from './data.js';
 import {computeSunOcclusion, dampFactor} from './utils.js';
 import {simDelta, dispatchTimeState, updateScaleMix} from './time.js';
-import {updateFocus, updateCruise} from './focus.js';
+import {
+    updateFocus,
+    updateCruise,
+    isGestureDrivingCamera,
+    clearFocusSelection,
+    getFocusRadius,
+} from './focus.js';
+import {updateLabelsLayout} from './labels.js';
+import {updateTour, updateCompareMode} from './tours.js';
+import {updateCosmicAudio} from './audio.js';
+import {isGyroEnabled, consumeGyroDelta} from './gyro-control.js';
 import {applyGestureControl, gestureReset} from './gesture-control.js';
-// ========== 动画循环 ==========
+import {computeOrbitStep} from '../gesture-core.js';
+
+// ========== 动画主循环（零热路径临时数组/对象分配 + 上下文丢失保护 + 双 GPU 帧率联动）==========
 var prevTime = performance.now();
 var animFrameId = null;
 var animStarted = false;
-// FPS 统计（使用未截断的真实帧间隔，确保 <10 FPS 时也能准确统计并触发降分辨率）
 var fpsFrameCount = 0;
 var fpsTimer = 0;
 var fpsEl = document.getElementById('fps');
 
+var SUN_GLOW_BASE_OPACITIES = [0.55, 0.35, 0.2];
+var GHOST_OFFSETS = [0.6, 0.4, 0.25];
+var _planetWorldPositions = [];
+var _sunWorldPos = new THREE.Vector3();
+
+function getCachedPlanetWorldPos(index, planetMesh) {
+    var slot = _planetWorldPositions[index];
+    if (!slot) {
+        slot = new THREE.Vector3();
+        _planetWorldPositions[index] = slot;
+    }
+    return planetMesh.getWorldPosition(slot);
+}
+
 function scheduleNextFrame() {
-    if (animFrameId !== null || (typeof document !== 'undefined' && document.hidden)) return;
+    if (animFrameId !== null || state.contextLost || (typeof document !== 'undefined' && document.hidden)) return;
     animFrameId = requestAnimationFrame(renderFrame);
 }
 
@@ -25,7 +51,24 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
                 cancelAnimationFrame(animFrameId);
                 animFrameId = null;
             }
-        } else if (animStarted) {
+        } else if (animStarted && !state.contextLost) {
+            prevTime = performance.now();
+            fpsFrameCount = 0;
+            fpsTimer = 0;
+            scheduleNextFrame();
+        }
+    });
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('ssg-context-lost', function () {
+        if (animFrameId !== null) {
+            cancelAnimationFrame(animFrameId);
+            animFrameId = null;
+        }
+    });
+    window.addEventListener('ssg-context-restored', function () {
+        if (animStarted && !state.contextLost && !(typeof document !== 'undefined' && document.hidden)) {
             prevTime = performance.now();
             fpsFrameCount = 0;
             fpsTimer = 0;
@@ -38,40 +81,98 @@ function startAnimation() {
     if (animStarted) return;
     animStarted = true;
     prevTime = performance.now();
+    state.quality.warmupUntil = prevTime + 2000;
     scheduleNextFrame();
+}
+
+function applyGyroToCamera() {
+    if (!isGyroEnabled() || !state.camera || !state.controls) return;
+    var delta = consumeGyroDelta();
+    if (delta.dTheta === 0 && delta.dPhi === 0) return;
+
+    if (state.surfaceView && state.surfaceView.enabled) {
+        state.surfaceView.lon += delta.dTheta;
+        state.surfaceView.lat = clampNum(state.surfaceView.lat - delta.dPhi, -1.25, 1.25);
+        return;
+    }
+
+    var offset = state.tmp.offset.copy(state.camera.position).sub(state.controls.target);
+    var next = computeOrbitStep(offset, -delta.dTheta, delta.dPhi, {rotSens: 1, invert: false});
+    if (!next) return;
+    state.camera.position.set(
+        state.controls.target.x + next.x,
+        state.controls.target.y + next.y,
+        state.controls.target.z + next.z,
+    );
+}
+
+function reanchorGestureTargetFromView() {
+    var toTarget = state.tmp.offset.copy(state.controls.target).sub(state.camera.position);
+    var prevDist = toTarget.length();
+    state.camera.getWorldDirection(state.tmp.moveDir);
+    // 若来自 fly 模式或旧 controls.target 已经偏离当前视线正前方，按视线平滑重锚注视点防止 180° 甩头
+    var aligned = prevDist > 1 && toTarget.dot(state.tmp.moveDir) / prevDist > 0.85;
+    if (!aligned || state.controlMode === 'fly') {
+        var anchorDist = clampNum(isFinite(prevDist) && prevDist > 10 ? prevDist : 140, 30, 420);
+        state.controls.target.copy(state.camera.position).addScaledVector(state.tmp.moveDir, anchorDist);
+    }
+    state.gesture.targetPos.copy(state.camera.position);
+    state.gesture.targetLook.copy(state.controls.target);
+    state.gesture.camInited = true;
 }
 
 function renderFrame() {
     animFrameId = null;
+    if (state.contextLost) return;
     scheduleNextFrame();
 
     var now = performance.now();
     var rawDelta = Math.max(0, (now - prevTime) / 1000);
-    var delta = Math.min(rawDelta, 0.1); // 限制仿真 delta 防止 tab 切换后跳变
+    var delta = Math.min(rawDelta, 0.1);
     prevTime = now;
-    state.time.clockMs += simDelta(delta) * 1000;
+
+    var stepSim = simDelta(delta);
+    state.time.clockMs += stepSim * 1000;
     if (!state.time.paused && now - state.time.dispatchAt >= 500) {
         dispatchTimeState(now);
     }
 
-    // 行星比例平滑过渡（太阳及其光晕完全不参与）
-    updateScaleMix(delta);
-
-    // FPS 统计（每 0.5 秒更新一次显示，基于真实帧耗时）
+    // FPS 统计、手势推理双 GPU 联动降频与双向滞回画质自适应（带 2s 启动/恢复豁免与 15s >=58 FPS 回升）
     fpsFrameCount++;
     fpsTimer += Math.min(rawDelta, 2.0);
     if (fpsTimer >= 0.5) {
         var fps = Math.round(fpsFrameCount / fpsTimer);
         if (fpsEl) fpsEl.textContent = 'FPS: ' + fps;
-        // 自适应画质只降不升；?noadapt=1 关闭，避免低帧率设备持续抖动
-        if (!state.quality.disabled) {
-            if (fps < 40) state.quality.lowStreak++;
-            else state.quality.lowStreak = 0;
+        if (window.ssgGesture && typeof window.ssgGesture.setRenderFpsHint === 'function') {
+            window.ssgGesture.setRenderFpsHint(fps);
+        }
+        if (!state.quality.disabled && now >= (state.quality.warmupUntil || 0)) {
+            if (fps < 40) {
+                state.quality.lowStreak++;
+                state.quality.highStreak = 0;
+            } else if (fps >= 58) {
+                state.quality.lowStreak = 0;
+                state.quality.highStreak = (state.quality.highStreak || 0) + 1;
+            } else {
+                state.quality.lowStreak = 0;
+                state.quality.highStreak = 0;
+            }
+
             if (state.quality.lowStreak >= 6 && state.quality.idx < state.quality.levels.length - 1) {
                 state.quality.idx++;
                 state.renderer.setPixelRatio(state.quality.levels[state.quality.idx]);
                 state.quality.lowStreak = 0;
-                console.info('自适应画质: pixelRatio -> ' + state.quality.levels[state.quality.idx]);
+                state.quality.highStreak = 0;
+                window.dispatchEvent(
+                    new CustomEvent('ssg-quality-state', {
+                        detail: {pixelRatio: state.quality.levels[state.quality.idx], level: state.quality.idx},
+                    }),
+                );
+            } else if (state.quality.highStreak >= 30 && state.quality.idx > 0) {
+                state.quality.idx--;
+                state.renderer.setPixelRatio(state.quality.levels[state.quality.idx]);
+                state.quality.highStreak = 0;
+                state.quality.lowStreak = 0;
                 window.dispatchEvent(
                     new CustomEvent('ssg-quality-state', {
                         detail: {pixelRatio: state.quality.levels[state.quality.idx], level: state.quality.idx},
@@ -83,148 +184,199 @@ function renderFrame() {
         fpsTimer = 0;
     }
 
-    // 太阳自转和光晕脉动
+    var sunEffRadius = SUN_RADIUS * (state.sunVisualScale || 1);
+
+    // 太阳自转与进入内部时的日晕淡出
     if (state.sun) {
-        // 0.0005/帧 @60fps → 0.03/秒（与帧率无关）
-        state.sun.rotation.y += 0.03 * simDelta(delta);
+        state.sun.rotation.y += 0.03 * stepSim;
+        state.sun.getWorldPosition(_sunWorldPos);
+        var camSunDist = state.camera.position.distanceTo(_sunWorldPos);
+        var glowFade = camSunDist < sunEffRadius ? Math.max(0, camSunDist / sunEffRadius) : 1.0;
 
-        // 相机进入太阳内部时淡出日晕（避免遮挡视线）
-        var camDist = state.camera.position.length();
-        var glowFade = camDist < SUN_RADIUS ? camDist / SUN_RADIUS : 1.0;
-        glowFade = Math.max(glowFade, 0.0);
-
-        state.sunGlows.forEach(function (glow, idx) {
-            // 恒定亮度（去掉脉动，避免闪烁刺眼）
-            var base = [0.55, 0.35, 0.2][idx];
-            glow.material.uniforms.baseOpacity.value = base * glowFade;
-        });
-    }
-
-    // 行星运动（速率已按 60fps 标定为"每秒"，乘 delta 后与帧率无关）
-    state.planets.forEach(function (item) {
-        // 公转
-        item.pivot.rotation.y += item.orbitRadPerSec * simDelta(delta);
-
-        // 自转
-        item.planet.rotation.y += item.spinPerSec * simDelta(delta);
-
-        // 云层独立旋转
-        if (item.clouds) {
-            item.clouds.rotation.y += item.cloudPerSec * simDelta(delta);
-        }
-
-        // 卫星公转（使用模拟时间，负周期表示逆行）
-        item.moons.forEach(function (moon) {
-            moon.pivot.rotation.y += ((Math.PI * 2) / moon.periodSec) * simDelta(delta);
-        });
-
-        // 土星环光照：更新环中心（世界坐标）与当前行星半径 uniform，片元着色器实时投射土星 3D 本影
-        if (item.ringMaterial) {
-            item.ringMaterial.uniforms.uRingCenter.value.copy(item.planet.getWorldPosition(state.tmp.ringCenter));
-            if (item.ringMaterial.uniforms.uPlanetRadius) {
-                item.ringMaterial.uniforms.uPlanetRadius.value = item.displaySize;
+        for (var gi0 = 0; gi0 < state.sunGlows.length; gi0++) {
+            var glow = state.sunGlows[gi0];
+            var baseOp = SUN_GLOW_BASE_OPACITIES[gi0] || 0.25;
+            if (glow && glow.material && glow.material.uniforms && glow.material.uniforms.baseOpacity) {
+                glow.material.uniforms.baseOpacity.value = baseOp * glowFade;
             }
         }
+    }
 
-        // 标签保持恒定屏幕尺寸，并在近距离/远距离淡出，减少视线干扰
-        var labelWorld = item.label.getWorldPosition(state.tmp.labelWorld);
-        var labelDistance = state.camera.position.distanceTo(labelWorld);
-        var labelSize = clampNum(labelDistance * 0.06, 3.5, 34);
-        item.label.scale.set(labelSize, labelSize * 0.25, 1);
-        var labelAlpha = clampNum((labelDistance - 25) / 20, 0, 1) * clampNum((1200 - labelDistance) / 400, 0, 1);
-        item.label.material.opacity = labelAlpha;
-        item.label.visible = labelAlpha > 0.02;
-    });
-
-    // 小行星带双层差速公转（仅旋转两个 InstancedMesh 容器，0 逐实例 CPU 开销）
-    if (state.asteroidBelt) {
-        var beltSim = simDelta(delta);
-        for (var bi = 0; bi < state.asteroidBelt.length; bi++) {
-            state.asteroidBelt[bi].mesh.rotation.y += state.asteroidBelt[bi].radPerSec * beltSim;
+    // 主行星公转、自转、云层与卫星运动（比大小陈列模式下冻结轨道推进）
+    if (!state.compareActive) {
+        for (var pi0 = 0; pi0 < state.planets.length; pi0++) {
+            var item = state.planets[pi0];
+            item.pivot.rotation.y += item.orbitRadPerSec * stepSim;
+            item.planet.rotation.y += item.spinPerSec * stepSim;
+            if (item.clouds) {
+                item.clouds.rotation.y += item.cloudPerSec * stepSim;
+            }
+            for (var mi = 0; mi < item.moons.length; mi++) {
+                var moon = item.moons[mi];
+                moon.pivot.rotation.y += ((Math.PI * 2) / moon.periodSec) * stepSim;
+            }
+        }
+    } else {
+        for (var ci = 0; ci < state.planets.length; ci++) {
+            var cItem = state.planets[ci];
+            cItem.planet.rotation.y += cItem.spinPerSec * delta * 0.5;
+            if (cItem.clouds) cItem.clouds.rotation.y += cItem.cloudPerSec * delta * 0.5;
         }
     }
-    // 远景星空保持独立微弱漂移，不随时间倍速或倒放飞转
+
+    // 轨道流动粒子角度推进（reducedMotion 或比大小陈列时自动隐去流动亮点）
+    if (state.orbitDotsMesh) {
+        var showDots = !state.reducedMotion && !state.compareActive;
+        state.orbitDotsMesh.visible = showDots;
+        if (showDots && stepSim !== 0) {
+            for (var oi = 0; oi < state.orbitDots.length; oi++) {
+                state.orbitDots[oi].angle += state.orbitDots[oi].speed * stepSim;
+            }
+        }
+    }
+
+    // 比例过渡、惯性极轴保持、三维椭圆轨道位置、LOD 与冥王星/哈雷双彗尾更新
+    updateScaleMix(delta);
+
+    // 缓存每帧一次的行星世界坐标，同步土星/天王星环本影中心
+    for (var pi1 = 0; pi1 < state.planets.length; pi1++) {
+        var pObj = state.planets[pi1];
+        var wPos = getCachedPlanetWorldPos(pi1, pObj.planet);
+        if (pObj.ringMaterial && pObj.ringMaterial.uniforms) {
+            pObj.ringMaterial.uniforms.uRingCenter.value.copy(wPos);
+            if (pObj.ringMaterial.uniforms.uPlanetRadius) {
+                pObj.ringMaterial.uniforms.uPlanetRadius.value = pObj.displaySize;
+            }
+        }
+    }
+
+    // 小行星带双层差速公转
+    if (state.asteroidBelt && !state.compareActive) {
+        for (var bi = 0; bi < state.asteroidBelt.length; bi++) {
+            state.asteroidBelt[bi].mesh.rotation.y += state.asteroidBelt[bi].radPerSec * stepSim;
+        }
+    }
+
+    // 远景星空微弱独立漂移
     if (state.starField && !state.time.paused && !state.reducedMotion) {
         state.starField.rotation.y += 0.0003 * delta;
     }
 
-    // 轨道流动粒子（InstancedMesh 批量更新）
-    if (state.orbitDots.length > 0) {
-        var stepSim = simDelta(delta);
-        for (var oi = 0; oi < state.orbitDots.length; oi++) {
-            var od = state.orbitDots[oi];
-            od.angle += od.speed * stepSim;
-            var ox = Math.cos(od.angle) * od.distance;
-            var oz = Math.sin(od.angle) * od.distance;
-            if (state.orbitDotsMesh) {
-                state.tmp.dotMatrix.makeTranslation(ox, 0, oz);
-                state.orbitDotsMesh.setMatrixAt(oi, state.tmp.dotMatrix);
-            } else if (od.mesh) {
-                od.mesh.position.set(ox, 0, oz);
-            }
+    var gs = window.gestureState;
+    var gestureHasHand = Boolean(gs && gs.ready && gs.enabled);
+    if (gestureHasHand) {
+        if (!state.gesture.camInited) {
+            reanchorGestureTargetFromView();
         }
-        if (state.orbitDotsMesh && stepSim !== 0) {
-            state.orbitDotsMesh.instanceMatrix.needsUpdate = true;
-        }
+        applyGestureControl(gs);
     }
 
-    // 手势状态（提前获取：聚焦平滑与控制器更新都要用）
-    var gs = window.gestureState;
-    var useGesture = !!(gs && gs.ready && gs.enabled);
+    var gestureDriving = isGestureDrivingCamera();
 
     updateFocus(delta);
     updateCruise(delta);
+    updateTour(delta);
+    updateCompareMode(delta);
 
-    if (useGesture) {
+    if (state.controls && state.cruise.enabled) {
+        state.controls.autoRotate = !state.reducedMotion;
+    }
+
+    if (gestureDriving) {
         if (state.controls.enabled) state.controls.enabled = false;
-        // 首次激活：初始化目标位置（避免从远处跳过来）
+        if (state.flyControls && state.flyControls.enabled) state.flyControls.enabled = false;
         if (!state.gesture.camInited) {
-            state.gesture.targetPos.copy(state.camera.position);
-            state.gesture.targetLook.copy(state.controls.target);
-            state.gesture.camInited = true;
+            reanchorGestureTargetFromView();
         }
-        applyGestureControl(gs);
-        // 无手时让手势目标跟随相机/注视点，避免在聚焦取景（updateFocus 改变机位）时把手势快照当成目标拉回去
-        if (gs.hands === 0) {
-            state.gesture.targetPos.copy(state.camera.position);
-            state.gesture.targetLook.copy(state.controls.target);
+        if (!(state.surfaceView && state.surfaceView.enabled)) {
+            var gLerp = state.reducedMotion ? 1 : dampFactor(12, delta);
+            state.camera.position.lerp(state.gesture.targetPos, gLerp);
+            state.controls.target.lerp(state.gesture.targetLook, gLerp);
+            state.camera.lookAt(state.controls.target);
         }
-        // 帧率无关指数平滑（高跟手度，高刷屏保持同等响应）
-        var gLerp = state.reducedMotion ? 1 : dampFactor(12, delta);
-        state.camera.position.lerp(state.gesture.targetPos, gLerp);
-        state.controls.target.lerp(state.gesture.targetLook, gLerp);
-        state.camera.lookAt(state.controls.target);
         state.gesture.wasActive = true;
     } else {
-        // 手势刚离开时重置基准状态，避免下次激活跳变
-        if (state.gesture.wasActive) gestureReset();
-        state.gesture.wasActive = false;
+        if (state.gesture.wasActive && !gestureHasHand) {
+            gestureReset();
+            state.gesture.wasActive = false;
+        }
 
-        if (!state.controls.enabled && state.controlMode === 'orbit') state.controls.enabled = true;
         if (state.controlMode === 'orbit') {
-            state.controls.update();
-        } else {
+            if (!state.controls.enabled) state.controls.enabled = true;
+            applyGyroToCamera();
+
+            var prevDist = state.camera.position.distanceTo(state.controls.target);
+            state.tmp.prevControlsTarget.copy(state.controls.target);
+
+            if (!(state.surfaceView && state.surfaceView.enabled)) {
+                state.controls.update();
+            }
+
+            // 聚焦态下检测用户操作意图：滚轮/双指缩放动态更新 focusDistance，仅在显著右键/双指平移时解绑 focusRef
+            if (state.focusRef && !(state.surfaceView && state.surfaceView.enabled)) {
+                var targetShift = state.controls.target.distanceTo(state.tmp.prevControlsTarget);
+                var focusR = getFocusRadius(state.focusRef);
+                if (
+                    (state.isRightPanDragging && targetShift > 0.05) ||
+                    targetShift > Math.max(2.5, focusR * 0.45)
+                ) {
+                    clearFocusSelection(true);
+                } else {
+                    var afterDist = state.camera.position.distanceTo(state.controls.target);
+                    if (Math.abs(afterDist - prevDist) > 0.015) {
+                        state.focusDistance = clampNum(
+                            afterDist,
+                            Math.max(0.35, focusR * 1.35),
+                            Math.max(900, focusR * 45),
+                        );
+                    }
+                }
+            }
+
+            // 张掌 open 悬停协同：实时将鼠标/滚轮后的最新相机位姿同步给手势目标，下次合拳 0 跳变
+            if (gestureHasHand) {
+                state.gesture.targetPos.copy(state.camera.position);
+                state.gesture.targetLook.copy(state.controls.target);
+                state.gesture.camInited = true;
+            }
+        } else if (state.flyControls) {
+            if (!state.flyControls.enabled) state.flyControls.enabled = true;
             state.flyControls.update(delta);
         }
     }
 
-    // 更新镜头光晕幽灵光斑（屏幕空间：太阳投影的反向延长线上，lerp 平滑；含行星日食遮挡消隐）
+    // 相机最终定姿后对齐星空包围球中心并更新 3D 标签防重叠布局
+    if (state.starField) {
+        state.starField.position.copy(state.camera.position);
+    }
+    updateLabelsLayout(null, state.camera, state.focusRef);
+
+    // 程序化宇宙声景调制
+    updateCosmicAudio({
+        sunDist: state.camera.position.distanceTo(_sunWorldPos),
+        moveHold: state.gesture.moveHold || 0,
+        speed: state.time.speed,
+        paused: state.time.paused,
+    });
+
+    // 镜头光晕与行星/月球日食遮挡消隐（reducedMotion 开启时隐藏横穿屏幕的幽灵光斑）
     if (state.lensFlareSprites.length > 0 && state.sun) {
-        var sunNdc = state.tmp.sunNdc.copy(state.sun.position).project(state.camera);
+        var sunNdc = state.tmp.sunNdc.copy(_sunWorldPos).project(state.camera);
         var inFront = sunNdc.z < 1 && sunNdc.z > -1;
         var edge = Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y));
         var edgeFade = inFront ? clampNum((1.05 - edge) / 0.3, 0, 1) : 0;
-        if (edgeFade > 0.001) {
+        if (edgeFade > 0.001 && !state.compareActive) {
             var camPos = state.camera.position;
             var eclipseVis = 1;
-            for (var pi = 0; pi < state.planets.length; pi++) {
-                var pItem = state.planets[pi];
-                var pPos = pItem.planet.getWorldPosition(state.tmp.ringCenter);
+            for (var pi2 = 0; pi2 < state.planets.length; pi2++) {
+                var pItem = state.planets[pi2];
+                var pPos = _planetWorldPositions[pi2];
+                if (!pPos) continue;
                 var vis = computeSunOcclusion(
                     camPos.x,
                     camPos.y,
                     camPos.z,
-                    SUN_RADIUS,
+                    sunEffRadius,
                     pPos.x,
                     pPos.y,
                     pPos.z,
@@ -236,39 +388,45 @@ function renderFrame() {
             edgeFade *= eclipseVis;
         }
         for (var fi = 0; fi < state.flareSprites.length; fi++) {
-            state.flareSprites[fi].sprite.material.opacity = state.flareSprites[fi].baseOpacity * edgeFade;
+            var fs = state.flareSprites[fi];
+            if (state.reducedMotion && state.lensFlareSprites.indexOf(fs.sprite) >= 0) {
+                fs.sprite.material.opacity = 0;
+            } else {
+                fs.sprite.material.opacity = fs.baseOpacity * edgeFade;
+            }
         }
-        var ghostOffsets = [0.6, 0.4, 0.25];
-        // 帧率无关指数平滑（60fps 下约 0.125，高刷屏保持同等跟手度）
+
         var ghostLerp = dampFactor(8, delta);
         for (var gi = 0; gi < state.lensFlareSprites.length; gi++) {
-            if (inFront) {
-                var targetX = -sunNdc.x * ghostOffsets[gi];
-                var targetY = -sunNdc.y * ghostOffsets[gi];
-                // 首帧（初始值999）直接跳到目标，不插值
+            if (inFront && !state.reducedMotion && !state.compareActive) {
+                var targetX = -sunNdc.x * GHOST_OFFSETS[gi];
+                var targetY = -sunNdc.y * GHOST_OFFSETS[gi];
                 if (state.ghostPrevNdc[gi].x > 100) {
                     state.ghostPrevNdc[gi].set(targetX, targetY);
                 }
-                // NDC 空间 lerp（屏幕空间平滑）
                 var smoothX = state.ghostPrevNdc[gi].x + (targetX - state.ghostPrevNdc[gi].x) * ghostLerp;
                 var smoothY = state.ghostPrevNdc[gi].y + (targetY - state.ghostPrevNdc[gi].y) * ghostLerp;
                 state.ghostPrevNdc[gi].set(smoothX, smoothY);
                 state.tmp.ghostPos.set(smoothX, smoothY, sunNdc.z).unproject(state.camera);
                 state.lensFlareSprites[gi].position.copy(state.tmp.ghostPos);
-                state.lensFlareSprites[gi].visible = inFront && edgeFade > 0.01;
+                state.lensFlareSprites[gi].visible = edgeFade > 0.01;
             } else {
                 state.lensFlareSprites[gi].visible = false;
-                state.ghostPrevNdc[gi].set(999, 999); // 离开视野时重置，下次进入不插值
+                state.ghostPrevNdc[gi].set(999, 999);
             }
         }
     }
 
     state.renderer.render(state.scene, state.camera);
 
-    // 截图请求：在 render 之后的同一帧读取画布，preserveDrawingBuffer=false 也能拿到内容
+    // 截图请求：在 render 之后同一帧读取画布；上下文丢失期间安全返回 null
     if (state.capture) {
         var captureRequest = state.capture;
         state.capture = null;
+        if (state.contextLost || !state.renderer) {
+            captureRequest.resolve(null);
+            return;
+        }
         var canvas = state.renderer.domElement;
         if (canvas && typeof canvas.toBlob === 'function') {
             canvas.toBlob(function (blob) {
@@ -279,4 +437,5 @@ function renderFrame() {
         }
     }
 }
+
 export {startAnimation};

@@ -128,3 +128,166 @@ test('MediaPipe streaming progress expected byte sizes match vendored WASM and m
         assert.ok(mm && Number(mm[1]) === modelSize, `${rel} MODEL_EXPECTED_BYTES must equal ${modelSize}`);
     }
 });
+
+test('Fist drag camera projection follows hand direction by default and reverses under ?invert=1', async () => {
+    const { toScreenNorm, parseInvertParam, computeOrbitStep } = await import('../gesture-core.js');
+
+    const target = new THREE.Vector3(0, 0, 0);
+    const startPos = new THREE.Vector3(0, 0, 100);
+    const frontSurfacePoint = new THREE.Vector3(0, 0, 10); // Point on planet surface facing camera
+
+    // Simulate fist moving RIGHT and UP in the mirrored webcam preview
+    const startNorm = toScreenNorm(0.55, 0.55, true);
+    const endNorm = toScreenNorm(0.50, 0.50, true);
+    const dx = endNorm.x - startNorm.x;
+    const dy = endNorm.y - startNorm.y;
+
+    function projectAfterStep(search) {
+        const step = computeOrbitStep(startPos.clone().sub(target), dx, dy, {
+            rotSens: 3.8,
+            invert: parseInvertParam(search),
+        });
+        const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 3000);
+        cam.position.set(step.x, step.y, step.z);
+        cam.lookAt(target);
+        cam.updateMatrixWorld(true);
+        cam.updateProjectionMatrix();
+        return frontSurfacePoint.clone().project(cam);
+    }
+
+    // Default (?invert omitted / ?invert=0): planet front surface moves RIGHT (+ndc.x) and UP (+ndc.y) with the fist
+    const defaultNdc = projectAfterStep('');
+    assert.ok(defaultNdc.x > 0, `default rightward fist drag should move scene right (+ndc.x), got ${defaultNdc.x}`);
+    assert.ok(defaultNdc.y > 0, `default upward fist drag should move scene up (+ndc.y), got ${defaultNdc.y}`);
+
+    const zeroInvertNdc = projectAfterStep('?invert=0');
+    assert.equal(zeroInvertNdc.x, defaultNdc.x);
+    assert.equal(zeroInvertNdc.y, defaultNdc.y);
+
+    // Legacy joystick (?invert=1 / ?invert=true): opposite screen motion on both axes
+    const invertedNdc = projectAfterStep('?invert=1');
+    assert.ok(invertedNdc.x < 0, `?invert=1 rightward fist move should move scene left (-ndc.x), got ${invertedNdc.x}`);
+    assert.ok(invertedNdc.y < 0, `?invert=1 upward fist move should move scene down (-ndc.y), got ${invertedNdc.y}`);
+
+    const trueInvertNdc = projectAfterStep('?invert=true');
+    assert.equal(trueInvertNdc.x, invertedNdc.x);
+    assert.equal(trueInvertNdc.y, invertedNdc.y);
+});
+
+test('Service Worker PRECACHE_URLS covers the complete reachable ES module dependency graph', () => {
+    const swSource = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const blockMatch = /PRECACHE_URLS\s*=\s*\[([\s\S]*?)\]/.exec(swSource);
+    assert.ok(blockMatch, 'sw.js must declare PRECACHE_URLS');
+    const precacheSet = new Set(
+        [...blockMatch[1].matchAll(/['"]([^'"]+)['"]/g)]
+            .map((m) => m[1].replace(/^\.\//, ''))
+            .filter(Boolean),
+    );
+
+    const visited = new Set();
+    const queue = ['main.js', 'gesture.js', 'js/gesture-worker.js', 'ui.js', 'i18n.js'];
+    const importRe = /(?:from|import)\s*\(?\s*['"](\.[^'"]+\.m?js)['"]/g;
+
+    while (queue.length > 0) {
+        const rel = queue.shift();
+        if (visited.has(rel)) continue;
+        visited.add(rel);
+        const abs = path.join(ROOT, rel);
+        assert.ok(fs.existsSync(abs), `reachable module ${rel} must exist on disk`);
+        if (!rel.startsWith('vendor/mediapipe/')) {
+            assert.ok(precacheSet.has(rel), `reachable module '${rel}' must be listed in sw.js PRECACHE_URLS`);
+        }
+        const src = fs.readFileSync(abs, 'utf8');
+        for (const m of src.matchAll(importRe)) {
+            const targetAbs = path.resolve(path.dirname(abs), m[1]);
+            const targetRel = path.relative(ROOT, targetAbs).replace(/\\/g, '/');
+            if (!visited.has(targetRel)) queue.push(targetRel);
+        }
+    }
+    assert.ok(visited.size >= 24, `expected >= 24 reachable frontend scripts, found ${visited.size}`);
+});
+
+test('Share deep-link query round-trip, URL scale isolation, and Wave 1/2 module contracts', async () => {
+    const { buildShareQuery, SPEED_PRESETS, formatEarthComparison } = await import('../js/utils.js');
+    const { solveKepler, getAllHeliocentricStates } = await import('../js/ephemeris.js');
+    const audioMod = await import('../js/audio.js');
+    const gyroMod = await import('../js/gyro-control.js');
+
+    // 1) Share URL query encodes moon/comet focus, epoch t, ofs/cam, tour precedence, and explicit scale/lang
+    const qMoon = buildShareQuery({
+        focus: 'Europa',
+        scale: 'real',
+        paused: true,
+        speed: 20,
+        epochMs: 1767225600000,
+        ofs: [12.34, 5.6, -18.91],
+        lang: 'zh',
+    });
+    const pMoon = new URLSearchParams(qMoon);
+    assert.equal(pMoon.get('focus'), 'Europa');
+    assert.equal(pMoon.get('scale'), 'real');
+    assert.equal(pMoon.get('paused'), '1');
+    assert.equal(pMoon.get('speed_x'), '20');
+    assert.equal(pMoon.get('t'), '1767225600');
+    assert.equal(pMoon.get('ofs'), '12.3,5.6,-18.9');
+    assert.equal(pMoon.get('lang'), 'zh');
+
+    const qTour = buildShareQuery({
+        tour: 'voyager2',
+        cruise: true,
+        focus: 'Saturn',
+        scale: 'stylized',
+        lang: 'en',
+    });
+    const pTour = new URLSearchParams(qTour);
+    assert.equal(pTour.get('tour'), 'voyager2');
+    assert.equal(pTour.get('cruise'), null);
+    assert.equal(pTour.get('focus'), null);
+    assert.equal(pTour.get('scale'), 'stylized');
+    assert.equal(pTour.get('lang'), 'en');
+
+    // 2) URL ?scale=real must not overwrite receiver localStorage preference
+    let storedWrites = 0;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevStorage = globalThis.localStorage;
+    try {
+        const mockStorage = {
+            getItem: () => 'stylized',
+            setItem: () => {
+                storedWrites++;
+            },
+        };
+        globalThis.localStorage = mockStorage;
+        globalThis.window = { location: { search: '?scale=real' }, localStorage: mockStorage };
+        const { PLANETS, EXTRA_BODIES, getInitialScaleMode } = await import('../js/data.js');
+        assert.equal(getInitialScaleMode(), 'real');
+        assert.equal(storedWrites, 0, 'getInitialScaleMode must not persist URL ?scale= into localStorage');
+
+        // Venus retrograde fix: world-frame Y angular velocity must be negative (< 0)
+        const venus = PLANETS.find((p) => p.name === 'Venus');
+        assert.ok(venus && venus.rotationSpeed * Math.cos(venus.tilt) < 0, 'Venus spin must be truly retrograde');
+        assert.deepEqual(EXTRA_BODIES.map((b) => b.name), ['Pluto', 'Halley']);
+    } finally {
+        globalThis.window = prevWin;
+        if (prevLoc !== undefined) globalThis.location = prevLoc;
+        if (prevStorage !== undefined) globalThis.localStorage = prevStorage;
+    }
+
+    // 3) Ephemeris, speed presets, Earth comparison, audio & gyro contracts
+    assert.ok(SPEED_PRESETS.includes(60) && SPEED_PRESETS.includes(-60));
+    const cmp = formatEarthComparison(69911);
+    assert.equal(cmp.radiusRatio, '11.0');
+    assert.equal(cmp.volumeRatio, '1,321');
+
+    const E = solveKepler(0.8, 0.967);
+    assert.ok(Math.abs(E - 0.967 * Math.sin(E) - 0.8) < 1e-10);
+    const states = getAllHeliocentricStates(Date.UTC(2026, 0, 1));
+    assert.ok(states.Earth && states.Pluto && states.Halley);
+
+    assert.equal(typeof audioMod.isAudioEnabled, 'function');
+    assert.equal(typeof audioMod.playChime, 'function');
+    assert.equal(audioMod.isAudioEnabled(), false);
+    assert.equal(typeof gyroMod.isGyroSupported, 'function');
+    assert.equal(typeof gyroMod.consumeGyroDelta, 'function');
+});

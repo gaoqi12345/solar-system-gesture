@@ -27,8 +27,18 @@ export function dist3(a, b) {
     return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+export function dist2(a, b) {
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy);
+}
+
 export function handScale(lm) {
     return Math.max(0.001, dist3(lm[IDX.WRIST], lm[IDX.MIDDLE_MCP]));
+}
+
+export function handScale2D(lm) {
+    return Math.max(0.001, dist2(lm[IDX.WRIST], lm[IDX.MIDDLE_MCP]));
 }
 
 export function clamp(v, lo, hi) {
@@ -156,6 +166,7 @@ export function classifyGesture(lm, curls, pinch) {
         lm[IDX.THUMB_TIP].y < lm[2].y - 0.04) return 'thumbsUp';
     if (curled >= 3 && curls[0]) return 'fist';
     if (curled >= 3) return 'point';
+    if (curled === 2 && !curls[0] && curls[1] && curls[2] && !curls[3] && thumbReach > 0.75) return 'retreat';
     if (curled === 2 && !curls[0] && !curls[1]) return 'two';
     return 'unknown';
 }
@@ -166,6 +177,7 @@ export class TypeStabilizer {
             default: 100,
             fist: 80,
             point: 80,
+            retreat: 75,
             two: 120,
             open: 80,
             thumbsUp: 200,
@@ -291,25 +303,45 @@ export class SwipeDetector {
 }
 
 export class DialDetector {
-    constructor({ stepRad = 0.6, cooldownMs = 280, maxDeltaRad = 0.5 } = {}) {
-        this.stepRad = stepRad;
-        this.cooldownMs = cooldownMs;
-        this.maxDeltaRad = maxDeltaRad;
+    constructor(options = {}) {
+        const opts = options || {};
+        this.stepRad = Number.isFinite(opts.stepRad) ? opts.stepRad : 0.6;
+        this.cooldownMs = Number.isFinite(opts.cooldownMs) ? opts.cooldownMs : 280;
+        this.maxDeltaRad = Number.isFinite(opts.maxDeltaRad) ? opts.maxDeltaRad : 0.5;
+        this.decayTauMs = Number.isFinite(opts.decayTauMs) && opts.decayTauMs > 0 ? opts.decayTauMs : 600;
+        this.radialDominance = Number.isFinite(opts.radialDominance) ? opts.radialDominance : 1.25;
         this.reset();
     }
 
-    update(angleRad, nowMs) {
+    update(angleRad, nowMs, radialRate = 0) {
         if (!Number.isFinite(angleRad) || !Number.isFinite(nowMs)) return { step: 0 };
         if (this.prev === null) {
             this.prev = angleRad;
+            this.prevTime = nowMs;
             return { step: 0 };
         }
+        const dt = this.prevTime !== null ? Math.max(0, nowMs - this.prevTime) : 0;
+        this.prevTime = nowMs;
         let delta = angleRad - this.prev;
         // 屏幕空间角度（y 向下）按最短弧归一，角度增大代表屏幕顺时针。
         while (delta > Math.PI) delta -= Math.PI * 2;
         while (delta <= -Math.PI) delta += Math.PI * 2;
         this.prev = angleRad;
         if (Math.abs(delta) > this.maxDeltaRad) return { step: 0 };
+
+        const dtSec = dt > 0 ? dt / 1000 : 1 / 30;
+        const angRate = Math.abs(delta) / dtSec;
+        const radSpeed = Number.isFinite(radialRate) && radialRate > 0 ? radialRate : 0;
+        const radialSuppressed = radSpeed > 0.35 && radSpeed > angRate * this.radialDominance;
+
+        // 慢速抖动、停顿间隙或开合缩放主导时按指数衰减清空残余累计角，防止双手缩放误触发倍速/倒放
+        if (dt > 0 && (radialSuppressed || angRate < 0.8 || dt >= 250)) {
+            this.acc *= Math.exp(-dt / this.decayTauMs);
+        }
+        if (radialSuppressed) {
+            return { step: 0 };
+        }
+
         this.acc += delta;
         const cooldownReady = this.lastStep === null || nowMs - this.lastStep >= this.cooldownMs;
         if (Math.abs(this.acc) >= this.stepRad && cooldownReady) {
@@ -323,6 +355,7 @@ export class DialDetector {
 
     reset() {
         this.prev = null;
+        this.prevTime = null;
         this.acc = 0;
         this.lastStep = null;
     }
@@ -337,7 +370,7 @@ const MODEL_GESTURE_MAP = {
     Victory: 'two',
     Thumb_Up: 'thumbsUp',
     Thumb_Down: 'unknown',
-    ILoveYou: 'unknown',
+    ILoveYou: 'retreat',
     None: 'unknown',
 };
 
@@ -348,11 +381,15 @@ export function mapModelGesture(categoryName) {
 // 类别分数滞回：同一类别低于 exit 则回到 unknown；切换类别需达到 enter（支持按手势覆盖 enterByType）；
 // unknownTolerance > 0 时容忍短暂 1~2 帧 None 抖动，避免手势过程中瞬间掉帧重置
 export class CategoryGate {
-    constructor({ enter = 0.6, exit = 0.45, unknownTolerance = 0, enterByType = null } = {}) {
-        this.enter = enter;
-        this.exit = exit;
-        this.unknownTolerance = Math.max(0, Number(unknownTolerance) || 0);
-        this.enterByType = enterByType && typeof enterByType === 'object' ? { ...enterByType } : {};
+    constructor(options = {}) {
+        const opts = options || {};
+        this.enter = Number.isFinite(opts.enter) ? opts.enter : 0.6;
+        this.exit = Number.isFinite(opts.exit) ? opts.exit : 0.45;
+        this.unknownTolerance = Math.max(0, Number(opts.unknownTolerance) || 0);
+        const defaultEnterByType = { retreat: 0.58 };
+        this.enterByType = opts.enterByType && typeof opts.enterByType === 'object'
+            ? { ...defaultEnterByType, ...opts.enterByType }
+            : defaultEnterByType;
         this.current = 'unknown';
         this.score = 0;
         this.unknownStreak = 0;
@@ -390,7 +427,7 @@ export class CategoryGate {
     }
 }
 
-const DEFAULT_GEO_FALLBACKS = new Set(['fist', 'open', 'point']);
+const DEFAULT_GEO_FALLBACKS = new Set(['fist', 'open', 'point', 'retreat']);
 
 // 混合手势分类：优先采用官方模型类别；当手部存在置信度充足（>= minHandPresence）且模型返回 None/低分时，
 // 仅对连续操控手势（fist / open / point）启用几何弯曲兜底，防止暗光或半程动作误触发离散切星/重置
@@ -480,10 +517,89 @@ export function palmFacing(lm) {
 }
 
 // 前进/后退速度：距离越远越快（30~90 单位/秒），持续按住最多再提升 1 倍（holdSec 0~2 秒）
-// speedScale 用于 ?speed= 覆盖（默认 45 对应 1×）
-export function adaptiveMoveSpeed(distance, holdSec, speedScale = 1) {
+// 当传入第 4 参数 clearance（距天体表面净距）时：靠近表面平滑减速至最低 4 单位/秒，clearance <= 0 返回 0 防穿模
+export function adaptiveMoveSpeed(distance, holdSec, speedScale = 1, clearance = undefined) {
     const base = clamp(0.12 * (Number.isFinite(distance) ? distance : 0), 30, 90);
     const hold = clamp(Number.isFinite(holdSec) ? holdSec : 0, 0, 2);
     const scale = Number.isFinite(speedScale) && speedScale > 0 ? speedScale : 1;
-    return base * scale * (1 + hold / 2);
+    const fullSpeed = base * scale * (1 + hold / 2);
+    if (clearance === undefined || clearance === null || !Number.isFinite(clearance)) {
+        return fullSpeed;
+    }
+    if (clearance <= 0) return 0;
+    const nearCap = Math.max(4 * scale, clearance * 0.6 * scale);
+    return Math.min(fullSpeed, nearCap);
+}
+
+// 慢速微调降敏与快速挥拳加速曲线（Pointer Ballistics）：
+// 慢速精细对准（如日食遮挡微调）自动降敏至 ~0.6× 抑制 AutoRange 过冲，快速挥拳平滑升至 ~1.3×
+export function pointerBallistics(speed, options = {}) {
+    const opts = options || {};
+    const minGain = Number.isFinite(opts.minGain) ? opts.minGain : 0.6;
+    const maxGain = Number.isFinite(opts.maxGain) ? opts.maxGain : 1.3;
+    const loSpeed = Number.isFinite(opts.loSpeed) ? opts.loSpeed : 0.12;
+    const hiSpeed = Number.isFinite(opts.hiSpeed) && opts.hiSpeed > loSpeed ? opts.hiSpeed : 1.8;
+    const v = Number.isFinite(speed) && speed > 0 ? speed : 0;
+    const t = clamp((v - loSpeed) / (hiSpeed - loSpeed), 0, 1);
+    const smooth = t * t * (3 - 2 * t);
+    return minGain + (maxGain - minGain) * smooth;
+}
+
+// 将摄像头关键点归一化坐标 [0, 1]×[0, 1] 转换为屏幕空间 [-1, 1]×[-1, 1]：
+// 前置摄像头镜像预览（mirrored = true）下，手在镜像画面向右移 x 增大（-1 → +1），向上移 y 增大（-1 → +1）
+export function toScreenNorm(x, y, mirrored = true) {
+    const nx = Number.isFinite(x) ? x : 0.5;
+    const ny = Number.isFinite(y) ? y : 0.5;
+    return {
+        x: mirrored ? 1 - nx * 2 : nx * 2 - 1,
+        y: 1 - ny * 2
+    };
+}
+
+// 解析 ?invert=1 / ?invert=true 参数（默认 false 对齐鼠标抓球拖拽方向；true 还原旧版摇杆方向）
+export function parseInvertParam(search) {
+    if (!search) return false;
+    const params = search instanceof URLSearchParams
+        ? search
+        : (typeof search === 'string' ? new URLSearchParams(search) : null);
+    if (!params) return false;
+    const raw = params.get('invert');
+    if (raw === null) return false;
+    const normalized = raw.trim().toLowerCase();
+    return normalized === '1' || normalized === 'true';
+}
+
+// 握拳球坐标旋转单步计算：
+// 输入屏幕镜像空间增量（dx > 0 向右，dy > 0 向上）与相对注视点向量 offset = targetPos - targetLook；
+// 默认（invert = false）对齐 OrbitControls 抓球拖拽：向右拉 theta 减小（宇宙随手右转），向上拉 phi 增大（宇宙随手上转）；
+// invert = true（?invert=1|true）精确还原旧版摇杆方向：向右移 theta 增大，向上移 phi 减小。
+export function computeOrbitStep(offset, dx, dy, options = {}) {
+    if (!offset || !Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+    const ox = Number(offset.x);
+    const oy = Number(offset.y);
+    const oz = Number(offset.z);
+    if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) return null;
+    const radius = Math.sqrt(ox * ox + oy * oy + oz * oz);
+    if (radius < 0.01) return null;
+
+    const opts = options || {};
+    const sens = Number.isFinite(opts.rotSens) ? opts.rotSens : 3.8;
+    const dir = opts.invert ? -1 : 1;
+    const clampedDx = clamp(dx, -0.16, 0.16);
+    const clampedDy = clamp(dy, -0.16, 0.16);
+
+    let theta = Math.atan2(ox, oz);
+    let phi = Math.acos(clamp(oy / radius, -1, 1));
+
+    theta -= dir * clampedDx * sens;
+    phi += dir * clampedDy * sens;
+    phi = clamp(phi, 0.01, Math.PI - 0.01);
+
+    return {
+        x: radius * Math.sin(phi) * Math.sin(theta),
+        y: radius * Math.cos(phi),
+        z: radius * Math.sin(phi) * Math.cos(theta),
+        theta,
+        phi
+    };
 }

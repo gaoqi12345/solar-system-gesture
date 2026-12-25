@@ -17,4 +17,19 @@ function createFocusRing() {
     state.scene.add(state.focusRing);
 }
 
-export {createFocusRing};
+// 计算聚焦高亮环的世界缩放：带环行星（土星/天王星）外扩至 1.62× 避开环面穿插，并叠加相机距离最小视角保底
+function computeFocusRingScale(item, focusRadius, camDist) {
+    var r =
+        typeof focusRadius === 'number' && isFinite(focusRadius) && focusRadius > 0
+            ? focusRadius
+            : (item && item.displaySize) || (item && item.data && item.data.size) || 10;
+    var hasRing = Boolean(
+        item && ((item.data && item.data.ring) || item.ringInner || item.ringOuter || item.ringMesh),
+    );
+    var baseScale = hasRing ? r * 1.62 : r;
+    var minScreenScale =
+        typeof camDist === 'number' && isFinite(camDist) && camDist > 0 ? camDist * 0.018 : 0;
+    return Math.max(baseScale, minScreenScale);
+}
+
+export {createFocusRing, computeFocusRingScale};

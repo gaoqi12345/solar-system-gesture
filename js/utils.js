@@ -1,6 +1,6 @@
 // 纯逻辑辅助函数（不依赖 DOM / Three.js，可直接用于 Node 单元测试）
 
-const SPEED_PRESETS = [-5, -2, -1, -0.5, -0.25, 0.25, 0.5, 1, 2, 5];
+const SPEED_PRESETS = [-60, -20, -5, -2, -1, -0.5, 0.5, 1, 2, 5, 20, 60];
 
 function clampNum(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
@@ -23,6 +23,7 @@ function resolveTextureTier(opts) {
     var lowMem = isFinite(memory) && memory > 0 && memory <= 2;
     return o.coarse || o.narrowTouch || lowMem ? '512' : '1k';
 }
+
 // 构造严格递减的自适应分辨率档位（避免低 DPR 设备“降级”时反向升到 1.5）
 function buildQualityLevels(devicePixelRatio) {
     var dpr = Number(devicePixelRatio);
@@ -59,10 +60,17 @@ function nextSpeedPreset(current, direction) {
     return SPEED_PRESETS[nextIndex];
 }
 
-// 按当前母星显示半径计算卫星轨道半径（单位：母星半径）
-function getMoonOrbitRadius(size, count, index) {
+// 按当前母星显示半径计算卫星轨道半径（单位：母星半径；可选 maxWorldRadius 用于 Real 档希尔球防撞包络）
+function getMoonOrbitRadius(size, count, index, maxWorldRadius) {
     var lo = 2.0;
     var hi = Math.max(lo * 2.0, Math.min(4.6, 50 / size));
+    if (typeof maxWorldRadius === 'number' && isFinite(maxWorldRadius) && maxWorldRadius > 0 && size > 0) {
+        var maxRatio = maxWorldRadius / size;
+        if (maxRatio < hi) {
+            lo = Math.min(lo, Math.max(1.45, maxRatio * 0.58));
+            hi = Math.max(lo * 1.15, maxRatio);
+        }
+    }
     var t = count === 1 ? 0.65 : index / (count - 1);
     return lo * Math.pow(hi / lo, t);
 }
@@ -73,6 +81,25 @@ function formatEarthTimes(radiusKm) {
     if (vol >= 100) return Math.round(vol).toLocaleString('en-US');
     if (vol >= 1) return vol.toFixed(1);
     return vol.toFixed(2);
+}
+
+// 同时格式化半径比与体积比（供行星对比卡片与 SVG 双圆比例图使用）
+function formatEarthComparison(radiusKm) {
+    var r = Math.max(0, Number(radiusKm) || 0) / 6371;
+    var radiusText;
+    if (r >= 100) {
+        radiusText = Math.round(r).toLocaleString('en-US');
+    } else if (r >= 10) {
+        radiusText = r.toFixed(1);
+    } else if (Math.abs(r - Math.round(r * 10) / 10) < 0.005) {
+        radiusText = r.toFixed(1);
+    } else {
+        radiusText = r.toFixed(2);
+    }
+    return {
+        radiusRatio: radiusText,
+        volumeRatio: formatEarthTimes(radiusKm),
+    };
 }
 
 // 格式化卫星公转周期（正确处理逆行卫星的负周期）
@@ -92,17 +119,47 @@ function simClockToDays(clockMs, simSecondsPerYear) {
     return (clockMs / 1000 / simSecondsPerYear) * 365.25;
 }
 
-// 组装当前视角与仿真状态的可分享查询参数字符串（仅写入非默认状态，保持链接精简）
+function formatTupleOneDecimal(val, expectedLen) {
+    if (typeof val === 'string') {
+        var trimmed = val.trim();
+        return trimmed || null;
+    }
+    var arr = null;
+    if (Array.isArray(val)) {
+        arr = val;
+    } else if (val && typeof val === 'object') {
+        if (expectedLen === 6 && 'lx' in val) {
+            arr = [val.x, val.y, val.z, val.lx, val.ly, val.lz];
+        } else if (expectedLen === 3 && 'dx' in val) {
+            arr = [val.dx, val.dy, val.dz];
+        } else if ('x' in val && 'y' in val && 'z' in val) {
+            arr = [val.x, val.y, val.z];
+        }
+    }
+    if (!arr || arr.length !== expectedLen) return null;
+    var formatted = [];
+    for (var i = 0; i < expectedLen; i++) {
+        var n = Number(arr[i]);
+        if (!isFinite(n)) return null;
+        var fixed = n.toFixed(1);
+        formatted.push(fixed === '-0.0' ? '0.0' : fixed);
+    }
+    return formatted.join(',');
+}
+
+// 组装当前视角与仿真状态的可分享查询参数字符串（显式输出 scale/lang 防止接收端本地偏好篡改，支持历元与机位快照）
 function buildShareQuery(snapshot) {
     var s = snapshot || {};
     var parts = [];
-    if (s.cruise === true) {
+    if (typeof s.tour === 'string' && s.tour) {
+        parts.push('tour=' + encodeURIComponent(s.tour));
+    } else if (s.cruise === true) {
         parts.push('cruise=1');
     } else if (typeof s.focus === 'string' && s.focus) {
         parts.push('focus=' + encodeURIComponent(s.focus));
     }
-    if (s.scale === 'real') {
-        parts.push('scale=real');
+    if (s.scale === 'real' || s.scale === 'stylized') {
+        parts.push('scale=' + s.scale);
     }
     if (s.paused === true) {
         parts.push('paused=1');
@@ -110,6 +167,22 @@ function buildShareQuery(snapshot) {
     var sp = Number(s.speed);
     if (isFinite(sp) && sp !== 0 && Math.abs(sp - 1) > 1e-6) {
         parts.push('speed_x=' + encodeURIComponent(String(sp)));
+    }
+    if (s.t !== undefined && s.t !== null && isFinite(Number(s.t))) {
+        parts.push('t=' + String(Math.round(Number(s.t))));
+    } else if (s.epochMs !== undefined && s.epochMs !== null && isFinite(Number(s.epochMs))) {
+        parts.push('t=' + String(Math.round(Number(s.epochMs) / 1000)));
+    }
+    var ofsStr = formatTupleOneDecimal(s.ofs, 3);
+    if (ofsStr) {
+        parts.push('ofs=' + ofsStr);
+    }
+    var camStr = formatTupleOneDecimal(s.cam, 6);
+    if (camStr) {
+        parts.push('cam=' + camStr);
+    }
+    if (s.seed !== undefined && s.seed !== null && isFinite(Number(s.seed))) {
+        parts.push('seed=' + String(Number(s.seed) >>> 0));
     }
     if (s.lang === 'en' || s.lang === 'zh') {
         parts.push('lang=' + s.lang);
@@ -152,6 +225,7 @@ export {
     nextSpeedPreset,
     getMoonOrbitRadius,
     formatEarthTimes,
+    formatEarthComparison,
     formatMoonPeriod,
     simClockToDays,
     buildShareQuery,

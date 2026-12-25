@@ -100,7 +100,7 @@ export async function openPage(browser, { viewport = { width: 1280, height: 720 
             if (!localStorage.getItem('ssg-lang')) localStorage.setItem('ssg-lang', 'zh');
         } catch (error) { /* 忽略 */ }
         window.__ssgEvents = [];
-        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state', 'ssg-lang-state', 'ssg-cruise-state', 'ssg-focus-state'];
+        const names = ['ssg-gesture-state', 'ssg-time-state', 'ssg-load-progress', 'ssg-load-done', 'ssg-quality-state', 'ssg-scale-state', 'ssg-lang-state', 'ssg-cruise-state', 'ssg-focus-state', 'ssg-tour-state', 'ssg-compare-state', 'ssg-audio-state', 'ssg-gyro-state', 'ssg-fly-state'];
         for (const name of names) {
             window.addEventListener(name, (event) => window.__ssgEvents.push({ type: name, detail: event.detail }));
         }
@@ -212,12 +212,12 @@ export function readState(page) {
                 return hash;
             })(),
             planetAngles: d ? d.planets.map((item) => Number(item.pivot.rotation.y.toFixed(6))) : null,
-            // 自转轴（在行星轨道容器 pivot 的坐标系中）：正确实现下应恒定，不随自转进动
+            // 自转轴（在世界惯性坐标系中）：正确实现下应恒指天极，不随公转或自转进动
             planetPoles: d
                 ? d.planets.map((item) => {
                       const poleWorld = item.planet.localToWorld(new THREE.Vector3(0, 1, 0));
                       const originWorld = item.planet.getWorldPosition(new THREE.Vector3());
-                      const pole = item.pivot.worldToLocal(poleWorld).sub(item.pivot.worldToLocal(originWorld)).normalize();
+                      const pole = poleWorld.sub(originWorld).normalize();
                       return { x: +pole.x.toFixed(4), y: +pole.y.toFixed(4), z: +pole.z.toFixed(4) };
                   })
                 : null,

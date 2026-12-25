@@ -12,12 +12,22 @@
       "src": "./assets/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
     {
       "src": "./assets/preview.png",
       "sizes": "1600x1000",
-      "type": "image/png"
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "太阳系 3D 交互全景"
     }
   ]
 }

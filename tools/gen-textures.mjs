@@ -5,7 +5,7 @@
 // 源图：textures/2k_*.jpg（2048x1024，Solar System Scope，CC BY 4.0）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium, ROOT } from './lib/harness.mjs';
+import { launchBrowser, ROOT } from './lib/harness.mjs';
 
 const args = process.argv.slice(2);
 const qualityArg = args.find((arg) => arg.startsWith('--quality='));
@@ -23,7 +23,7 @@ if (sources.length === 0) {
     process.exit(1);
 }
 
-const browser = await chromium.launch({ channel: process.env.SSG_CHANNEL || 'chrome', headless: true });
+const browser = await launchBrowser();
 const page = await browser.newPage();
 
 let total = 0;

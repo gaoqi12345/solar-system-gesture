@@ -3,18 +3,13 @@ import {state} from './state.js';
 
 // ========== 添加灯光 ==========
 function addLights() {
-    // 太阳点光源 - 更强的光
-    // r155+ 采用物理光照（decay 默认 2），场景尺度大，这里显式 decay:0 保持恒定照明
-    var pointLight = new THREE.PointLight(0xffffff, 3.0, 2000, 0);
-    pointLight.position.set(0, 0, 0);
-    state.scene.add(pointLight);
+    // 太阳主点光源：将原白光(3.0) + 暖补光(1.0) 线性等效合并为 1 盏无限射程零衰减光源，
+    // 使全场景 PBR 网格直接光 BRDF 计算减半，且 distance=0 消除远外天体拓宽轨道后的光照截断
+    var sunLight = new THREE.PointLight(0xffeec3, 4.0, 0, 0);
+    sunLight.position.set(0, 0, 0);
+    state.scene.add(sunLight);
 
-    // 暖色调补光
-    var warmLight = new THREE.PointLight(0xffaa44, 1.0, 1000, 0);
-    warmLight.position.set(0, 0, 0);
-    state.scene.add(warmLight);
-
-    // 微弱环境光
+    // 微弱深空环境补光
     var ambientLight = new THREE.AmbientLight(0x333344, 0.4);
     state.scene.add(ambientLight);
 }

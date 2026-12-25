@@ -15,7 +15,12 @@ import {
     hybridClassify,
     AutoRange,
     palmFacing,
-    adaptiveMoveSpeed
+    adaptiveMoveSpeed,
+    pointerBallistics,
+    handScale2D,
+    toScreenNorm,
+    parseInvertParam,
+    computeOrbitStep
 } from '../gesture-core.js';
 
 function makeHand({ curled = [], pinch = false, palmX = 0.5 } = {}) {
@@ -172,9 +177,9 @@ test('mapModelGesture maps official MediaPipe categories', () => {
     assert.equal(mapModelGesture('Pointing_Up'), 'point');
     assert.equal(mapModelGesture('Victory'), 'two');
     assert.equal(mapModelGesture('Thumb_Up'), 'thumbsUp');
+    assert.equal(mapModelGesture('ILoveYou'), 'retreat');
     assert.equal(mapModelGesture('None'), 'unknown');
     assert.equal(mapModelGesture('Thumb_Down'), 'unknown');
-    assert.equal(mapModelGesture('ILoveYou'), 'unknown');
     assert.equal(mapModelGesture('Unknown_Thing'), 'unknown');
     assert.equal(mapModelGesture(undefined), 'unknown');
 });
@@ -298,4 +303,147 @@ test('SwipeDetector enforces minimum speed', () => {
     let fastDir = 0;
     for (let i = 0; i <= 8; i++) fastDir = fastDir || fast.update(i * 0.03, 0, i * 33).dir;
     assert.equal(fastDir, 1);
+});
+
+test('toScreenNorm maps mirrored front-camera landmarks so rightward and upward moves yield positive deltas', () => {
+    assert.deepEqual(toScreenNorm(1.0, 1.0, true), { x: -1, y: -1 });
+    assert.deepEqual(toScreenNorm(0.5, 0.5, true), { x: 0, y: 0 });
+    assert.deepEqual(toScreenNorm(0.0, 0.0, true), { x: 1, y: 1 });
+    assert.deepEqual(toScreenNorm(0.75, 0.25, false), { x: 0.5, y: 0.5 });
+    assert.deepEqual(toScreenNorm(NaN, undefined, true), { x: 0, y: 0 });
+
+    // In mirrored preview, hand moving right reduces raw sensor palm.x (0.65 -> 0.45) and moving up reduces palm.y
+    const p0 = toScreenNorm(0.65, 0.65, true);
+    const p1 = toScreenNorm(0.45, 0.45, true);
+    assert.ok(p1.x - p0.x > 0, `expected deltaX > 0 on rightward mirror motion, got ${p1.x - p0.x}`);
+    assert.ok(p1.y - p0.y > 0, `expected deltaY > 0 on upward motion, got ${p1.y - p0.y}`);
+    assert.ok(Math.abs((p1.x - p0.x) - 0.4) < 1e-12);
+    assert.ok(Math.abs((p1.y - p0.y) - 0.4) < 1e-12);
+});
+
+test('parseInvertParam accepts 1 and true while defaulting to grab-drag false', () => {
+    assert.equal(parseInvertParam(''), false);
+    assert.equal(parseInvertParam(null), false);
+    assert.equal(parseInvertParam(undefined), false);
+    assert.equal(parseInvertParam('?sens=3.8'), false);
+    assert.equal(parseInvertParam('?invert=0'), false);
+    assert.equal(parseInvertParam('?invert=false'), false);
+    assert.equal(parseInvertParam('?invert='), false);
+    assert.equal(parseInvertParam('?invert=2'), false);
+
+    assert.equal(parseInvertParam('?invert=1'), true);
+    assert.equal(parseInvertParam('?invert=true'), true);
+    assert.equal(parseInvertParam('?invert=TRUE'), true);
+    assert.equal(parseInvertParam('?sens=4&invert= 1 '), true);
+    assert.equal(parseInvertParam(new URLSearchParams('invert=true')), true);
+});
+
+test('computeOrbitStep aligns default fist drag with OrbitControls and reproduces legacy joystick when invert=true', () => {
+    const startOffset = { x: 0, y: 0, z: 100 }; // theta = 0, phi = PI / 2
+    const p0 = toScreenNorm(0.55, 0.55, true);
+    const pRightUp = toScreenNorm(0.50, 0.50, true);
+    const dx = pRightUp.x - p0.x; // +0.10 (fist pulled right in mirrored preview)
+    const dy = pRightUp.y - p0.y; // +0.10 (fist pulled up in preview)
+
+    // 1) Default grab-and-drag (invert = false): right -> theta decreases; up -> phi increases
+    const grabRight = computeOrbitStep(startOffset, dx, 0, { rotSens: 3.8, invert: false });
+    assert.ok(grabRight && grabRight.theta < 0, `expected theta < 0 on rightward grab, got ${grabRight?.theta}`);
+    assert.ok(grabRight.x < 0);
+    assert.ok(Math.abs(Math.hypot(grabRight.x, grabRight.y, grabRight.z) - 100) < 1e-9);
+
+    const grabLeft = computeOrbitStep(startOffset, -dx, 0, { rotSens: 3.8, invert: false });
+    assert.ok(grabLeft && grabLeft.theta > 0, `expected theta > 0 on leftward grab, got ${grabLeft?.theta}`);
+
+    const grabUp = computeOrbitStep(startOffset, 0, dy, { rotSens: 3.8, invert: false });
+    assert.ok(grabUp && grabUp.phi > Math.PI / 2, `expected phi > PI/2 on upward grab, got ${grabUp?.phi}`);
+    assert.ok(grabUp.y < 0);
+
+    const grabDown = computeOrbitStep(startOffset, 0, -dy, { rotSens: 3.8, invert: false });
+    assert.ok(grabDown && grabDown.phi < Math.PI / 2, `expected phi < PI/2 on downward grab, got ${grabDown?.phi}`);
+
+    // 2) ?invert=1 legacy joystick (invert = true): exact match to old unmirrored formula on both axes
+    const inv = computeOrbitStep(startOffset, dx, dy, { rotSens: 3.8, invert: true });
+    const legacyDx = (0.50 * 2 - 1) - (0.55 * 2 - 1); // -0.10 in old unmirrored sensor space
+    const legacyDy = (-(0.50 * 2 - 1)) - (-(0.55 * 2 - 1)); // +0.10
+    const expectedLegacyTheta = 0 - legacyDx * 3.8; // +0.38 (theta increases)
+    const expectedLegacyPhi = Math.PI / 2 - legacyDy * 3.8; // PI/2 - 0.38 (phi decreases)
+
+    assert.ok(inv && inv.theta > 0, 'invert=true rightward move must increase theta');
+    assert.ok(inv.phi < Math.PI / 2, 'invert=true upward move must decrease phi');
+    assert.ok(Math.abs(inv.theta - expectedLegacyTheta) < 1e-12);
+    assert.ok(Math.abs(inv.phi - expectedLegacyPhi) < 1e-12);
+
+    // 3) Safety & boundary guards
+    assert.equal(computeOrbitStep({ x: 0, y: 0, z: 0.005 }, 0.1, 0.1), null);
+    assert.equal(computeOrbitStep(startOffset, NaN, 0.1), null);
+    const poleClamped = computeOrbitStep(startOffset, 0, 0.16, { rotSens: 20, invert: false });
+    assert.equal(poleClamped.phi, Math.PI - 0.01);
+});
+
+test('retreat (ILoveYou) passes CategoryGate default 0.58 threshold, fast 75ms TypeStabilizer, and geometric fallback', () => {
+    const gate = new CategoryGate({ enter: 0.5, exit: 0.35 });
+    // Default enterByType.retreat is 0.58: 0.54 must be rejected, 0.60 accepted
+    assert.equal(gate.update('retreat', 0.54), 'unknown');
+    assert.equal(gate.update('retreat', 0.60), 'retreat');
+
+    const stab = new TypeStabilizer();
+    assert.equal(stab.update('retreat', 0), 'unknown');
+    assert.equal(stab.update('retreat', 74), 'unknown');
+    assert.equal(stab.update('retreat', 75), 'retreat');
+
+    // Geometric ILoveYou: index & pinky open, middle & ring curled, thumb extended
+    const ilyHand = makeHand({ curled: [1, 2] });
+    assert.equal(classifyGesture(ilyHand, [false, true, true, false], false), 'retreat');
+    const geoRetreat = hybridClassify(ilyHand, [false, true, true, false], 'None', 0.1, { handPresence: 0.88 });
+    assert.equal(geoRetreat.type, 'retreat');
+    assert.equal(geoRetreat.source, 'geo');
+});
+
+test('adaptiveMoveSpeed decelerates smoothly down to 4 near planet surface and stops at clearance <= 0', () => {
+    // Backward compatibility when clearance is omitted
+    assert.equal(adaptiveMoveSpeed(200, 0, 1), 30);
+    // Far clearance keeps full speed
+    assert.equal(adaptiveMoveSpeed(200, 0, 1, 150), 30);
+    // Approaching surface decelerates smoothly down to minimum 4 units/sec
+    const mid = adaptiveMoveSpeed(200, 0, 1, 20);
+    assert.ok(mid < 30 && mid > 4, `expected smooth braking speed between 4 and 30, got ${mid}`);
+    assert.equal(adaptiveMoveSpeed(200, 0, 1, 3), 4);
+    assert.equal(adaptiveMoveSpeed(200, 2, 1, 1), 4);
+    // Zero or negative clearance blocks forward clipping
+    assert.equal(adaptiveMoveSpeed(200, 2, 1, 0), 0);
+    assert.equal(adaptiveMoveSpeed(200, 2, 1, -5), 0);
+});
+
+test('DialDetector decays stale jitter over time and suppresses dial steps during radial zoom', () => {
+    const dial = new DialDetector();
+    dial.update(0, 0);
+    dial.update(0.40, 80); // Accumulates +0.40 rad (< 0.60 threshold)
+
+    // 1.5s of slow micro-jitter or idle gap decays accumulated angle close to 0
+    for (let i = 1; i <= 25; i++) {
+        assert.equal(dial.update(0.40 + (i % 2) * 0.004, 80 + i * 60, 0).step, 0);
+    }
+    // A subsequent 0.32 rad turn would have crossed 0.60 without decay, now safely below 0.60
+    assert.equal(dial.update(0.72, 1700, 0).step, 0);
+
+    // Rapid radial zoom (radialRate = 4.5 s^-1) dominates accidental wrist tilt (0.22 rad / 0.08s = 2.75 rad/s)
+    const zoomDial = new DialDetector();
+    zoomDial.update(0, 0);
+    for (let i = 1; i <= 6; i++) {
+        assert.equal(zoomDial.update(i * 0.20, i * 80, 4.5).step, 0);
+    }
+});
+
+test('pointerBallistics damps slow fine aiming (~0.6x) and boosts fast sweeps (~1.3x)', () => {
+    assert.equal(pointerBallistics(0), 0.6);
+    assert.equal(pointerBallistics(NaN), 0.6);
+    assert.equal(pointerBallistics(0.08), 0.6);
+    const mid = pointerBallistics(0.95);
+    assert.ok(mid > 0.85 && mid < 1.05, `expected mid-speed gain near 0.95, got ${mid}`);
+    assert.equal(pointerBallistics(2.2), 1.3);
+    assert.ok(pointerBallistics(0.4) < pointerBallistics(1.2));
+
+    const hand = makeHand();
+    hand[0].z = 0.8; // Large monocular z noise must not affect handScale2D
+    assert.ok(Math.abs(handScale2D(hand) - 0.25) < 1e-9);
 });
